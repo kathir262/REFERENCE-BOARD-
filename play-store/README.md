@@ -15,37 +15,22 @@ no accounts, no analytics and no Internet permission**.
 
 ---
 
-## 1. Make your private upload key (once)
+## 1. Your private key (done)
 
-The old `release.keystore` and its password are committed to GitHub, so anyone who can see the repository
-has them. Use a new, private key for Google Play:
+The private key already exists: `android/refpad-release.jks` with `android/keystore.properties` (made with
+`tools/make_android_key.py`, both git-ignored). It signs the website APK and the Play upload file, so use it as
+the **upload key** in the Play Console. **Back up both files and the password somewhere safe** (not in the repo).
 
-```bash
-cd android
-keytool -genkeypair -v -keystore upload-key.jks -alias upload -keyalg RSA -keysize 4096 -validity 10000
-```
+Play App Signing: Google re-signs the app with its own key. Copies installed from the website keep working and
+updating from the website, but Android sees the Play copy as signed differently, so switching a device from the
+website copy to the Play copy means uninstalling first (export boards you need). To avoid that, choose
+"Use my own key" in Play App Signing and give it this same key.
 
-Then create `android/keystore.properties` (it is git-ignored):
+## 2. Privacy policy (done)
 
-```properties
-storeFile=../upload-key.jks
-storePassword=YOUR_PASSWORD
-keyAlias=upload
-keyPassword=YOUR_PASSWORD
-```
-
-**Back up `upload-key.jks` and the password somewhere safe** (not in the repo). With Play App Signing, Google
-holds the real app-signing key; if you ever lose the upload key, Play support can reset it.
-
-Note: once the app is signed with the new key, the copy on your tablet (signed with the old test key)
-must be uninstalled before installing the Play version. Your board is stored inside the app, so export
-anything you need first.
-
-## 2. Host the privacy policy
-
-1. Open `docs/privacy-policy.html` and replace `[DEVELOPER NAME]` and `[CONTACT EMAIL]` (both appear in the Contact section).
-2. Push to GitHub, then on GitHub open **Settings → Pages**, choose **Deploy from a branch**, branch `main`, folder `/docs`.
-3. Your policy URL will be: `https://<your-github-username>.github.io/REFERENCE-BOARD-/privacy-policy.html`
+Hosted on the website: **https://huashijie-pro.vercel.app/apps/refpad-privacy.html** (a copy of
+`docs/privacy-policy.html`; after changing that file, copy it to `apps/refpad-privacy.html` in the website repo and
+push). Support / contact email for the policy and the Play listing: **sarojatechapp@gmail.com**.
 
 The same policy text is also inside the app (menu ⋮ → **Privacy policy**).
 
@@ -56,10 +41,13 @@ cd android
 gradlew bundlePlayRelease
 ```
 
-Upload `android/app/build/outputs/bundle/playRelease/app-play-release.aab`. The build already:
+Upload `android/app/build/outputs/bundle/playRelease/app-play-release.aab` (a copy of the current one is
+`dist/RefPad-1.3.6-play.aab`). The build already:
 - targets **Android 16 (API 36)**, which Google Play requires for new apps since 31 August 2026,
 - is optimised with R8 and includes a baseline profile (Play pre-compiles the app for smooth first launch),
-- is version **1.3.0 (versionCode 4)**. Increase `versionCode` in `android/app/build.gradle` for every upload.
+- has no Internet permission and no self-updating (Play forbids apps that update themselves; only the website
+  APK has the in-app updater),
+- is version **1.3.6 (versionCode 9)**. Increase `versionCode` in `android/app/build.gradle` for every upload.
 
 ## 4. Play Console answers
 
