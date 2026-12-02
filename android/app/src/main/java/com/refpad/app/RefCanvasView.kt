@@ -155,6 +155,18 @@ class RefCanvasView @JvmOverloads constructor(
     private var resizeCenterX = 0f
     private var resizeCenterY = 0f
     private var pinchItem: RefBoardItem? = null
+
+    /**
+     * Board locked: dragging anywhere only moves the board and pinching only zooms it, so no picture can be
+     * moved, resized or selected by accident. Long-press menus and double-tap still work.
+     */
+    var boardLocked = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) select(null)
+            invalidate()
+        }
     private var lastFocusX = 0f
     private var lastFocusY = 0f
     private var boardDirty = false
@@ -169,7 +181,7 @@ class RefCanvasView @JvmOverloads constructor(
             if (mode == DataManager.MODE_BOARD && cropItem == null && !picking) {
                 selectedItem?.let { sel ->
                     sel.boundsInto(itemRect)
-                    if (!sel.locked && itemRect.contains(toBoardX(d.focusX), toBoardY(d.focusY))) pinchItem = sel
+                    if (!sel.locked && !boardLocked && itemRect.contains(toBoardX(d.focusX), toBoardY(d.focusY))) pinchItem = sel
                 }
             }
             return true
@@ -886,6 +898,10 @@ class RefCanvasView @JvmOverloads constructor(
         }
         cropItem?.let {
             beginCropTouch(it, x, y)
+            return
+        }
+        if (boardLocked) {
+            drag = Drag.PAN
             return
         }
         val sel = selectedItem

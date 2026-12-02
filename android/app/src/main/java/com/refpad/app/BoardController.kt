@@ -89,6 +89,7 @@ class BoardController(
     private val btnBoardRedo: View = root.findViewById(R.id.btn_b_redo)
     private val btnCrop: View = root.findViewById(R.id.btn_crop)
     private val btnPicker: View = root.findViewById(R.id.btn_picker)
+    private val btnLockBoard: View? = root.findViewById(R.id.btn_lock_board)
     private val btnClass: View = root.findViewById(R.id.btn_class)
     private val btnMemory: View = root.findViewById(R.id.btn_memory)
     private val btnSpread: View = root.findViewById(R.id.btn_pdf_spread)
@@ -149,6 +150,7 @@ class BoardController(
         R.id.btn_b_undo to R.drawable.ic_undo, R.id.btn_b_redo to R.drawable.ic_redo,
         R.id.btn_crop to R.drawable.ic_crop, R.id.btn_note to R.drawable.ic_note,
         R.id.btn_picker to R.drawable.ic_picker, R.id.btn_class to R.drawable.ic_class,
+        R.id.btn_lock_board to R.drawable.ic_lock,
         R.id.btn_memory to R.drawable.ic_memory,
         R.id.btn_pdf_spread to R.drawable.ic_spread, R.id.btn_pdf_pages to R.drawable.ic_pages,
         R.id.btn_pdf_search to R.drawable.ic_search, R.id.btn_pdf_snip to R.drawable.ic_snip,
@@ -164,6 +166,11 @@ class BoardController(
     private val toolbarView: View? = root.findViewById(R.id.toolbar)
     private val toolbarBubble: View? = root.findViewById(R.id.toolbar_bubble)
     private val prefs = root.context.getSharedPreferences("refpad", android.content.Context.MODE_PRIVATE)
+
+    init {
+        canvas.boardLocked = prefs.getBoolean("board_locked", false)
+        btnLockBoard?.isSelected = canvas.boardLocked
+    }
     var toolbarCollapsed = false
         private set
 
@@ -362,7 +369,8 @@ class BoardController(
         toolbars += AdaptiveToolbar(
             boardTools as android.widget.HorizontalScrollView, root.findViewById(R.id.btn_board_more),
             views(R.id.btn_arrange, R.id.btn_b_redo, R.id.btn_copy, R.id.btn_paste, R.id.btn_note, R.id.btn_picker,
-                R.id.btn_fit, R.id.btn_rotate, R.id.btn_bw, R.id.btn_crop, R.id.btn_flip, R.id.btn_b_undo, R.id.btn_delete),
+                R.id.btn_fit, R.id.btn_rotate, R.id.btn_bw, R.id.btn_crop, R.id.btn_flip, R.id.btn_b_undo, R.id.btn_delete,
+                R.id.btn_lock_board),
             ::toolbarWidth, ::showOverflow, { toolbarSide != SIDE_BOTTOM }
         )
         toolbars += AdaptiveToolbar(
@@ -498,6 +506,7 @@ class BoardController(
         click(R.id.btn_crop) { toggleCrop() }
         click(R.id.btn_note) { addNote(null) }
         click(R.id.btn_picker) { togglePicker() }
+        click(R.id.btn_lock_board) { toggleBoardLock() }
         btnUndo.setOnClickListener {
             val stop = DataManager.statusStop
             if (DataManager.status != null && stop != null) stop() else undoFromMessage()
@@ -673,6 +682,17 @@ class BoardController(
         btnCrop.isSelected = cropping
         btnPicker.isEnabled = hasItems || canvas.picking
         btnPicker.isSelected = canvas.picking
+        btnLockBoard?.isSelected = canvas.boardLocked
+    }
+
+    /** Lock board: drag and pinch only move and zoom the board, so pictures can't be moved by accident. */
+    private fun toggleBoardLock() {
+        if (canvas.cropItem != null) canvas.finishCrop()
+        canvas.boardLocked = !canvas.boardLocked
+        prefs.edit().putBoolean("board_locked", canvas.boardLocked).apply()
+        updateSelectionTools()
+        host.toast(if (canvas.boardLocked) "Board locked: drag to move, pinch to zoom. Tap Lock again to unlock"
+                   else "Board unlocked")
     }
 
     private fun updateTimer() {

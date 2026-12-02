@@ -219,6 +219,7 @@
                 <ImageButton android:id="@+id/btn_picker" style="@style/ToolCompact" android:contentDescription="@string/colour" android:src="@drawable/ic_picker" />
                 <ImageButton android:id="@+id/btn_arrange" style="@style/ToolCompact" android:contentDescription="@string/arrange" android:src="@drawable/ic_arrange" />
                 <ImageButton android:id="@+id/btn_fit" style="@style/ToolCompact" android:contentDescription="@string/fit" android:src="@drawable/ic_fit" />
+                <ImageButton android:id="@+id/btn_lock_board" style="@style/ToolCompact" android:contentDescription="@string/lock_board_desc" android:src="@drawable/ic_lock" />
                 <ImageButton android:id="@+id/btn_board_more" style="@style/ToolCompact" android:contentDescription="@string/more" android:src="@drawable/ic_more" android:visibility="gone" />
             </LinearLayout>
         </HorizontalScrollView>

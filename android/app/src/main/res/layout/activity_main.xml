@@ -434,6 +434,13 @@
                     android:text="@string/fit" />
 
                 <TextView
+                    android:id="@+id/btn_lock_board"
+                    style="@style/Tool"
+                    android:contentDescription="@string/lock_board_desc"
+                    android:drawableTop="@drawable/ic_lock"
+                    android:text="@string/lock_board" />
+
+                <TextView
                     android:id="@+id/btn_board_more"
                     style="@style/Tool"
                     android:drawableTop="@drawable/ic_more"
