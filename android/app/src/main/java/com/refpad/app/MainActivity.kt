@@ -31,6 +31,11 @@ class MainActivity : Activity(), BoardController.Host {
     }
 
     private lateinit var controller: BoardController
+    private lateinit var gallery: BoardGallery
+    /** Updates Back handling when the mode changes (Back from the board opens the gallery). */
+    private val modeListener = object : DataManager.Listener {
+        override fun onModeChanged() = updateBackHandling()
+    }
     private var pendingTarget = Importer.Target.BOARD
 
     /** Phone-sized screen: the top bar gets a slimmer layout. */
@@ -65,9 +70,17 @@ class MainActivity : Activity(), BoardController.Host {
         val root = findViewById<FrameLayout>(R.id.main_root)
         if (isPhone) adaptForPhone(root)
         controller = BoardController(root, root, compact = false, host = this)
+        gallery = BoardGallery(root, controller, this) { startFloating() }
+        gallery.onShowingChanged = { updateBackHandling() }
         findViewById<View>(R.id.btn_float).setOnClickListener { startFloating() }
+        findViewById<View>(R.id.btn_gallery)?.setOnClickListener { gallery.show() }
         setupEdgeToEdge(root)
-        controller.menu.onShowingChanged = { showing -> updateBackHandling(showing) }
+        controller.menu.onShowingChanged = { updateBackHandling() }
+        // Like a drawing app: RefPad opens on the gallery of boards (not when it was opened to import something).
+        val incoming = intent?.action in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE, Intent.ACTION_VIEW)
+        if (savedInstanceState == null && !incoming && Modes.isOn(this, DataManager.MODE_BOARD)) {
+            DataManager.whenRestored { if (!isFinishing) gallery.show() } // after the board is back, so it is listed
+        }
         // The board and the PDF reader paint the whole screen themselves; skipping the window
         // background saves one full-screen fill on every frame.
         root.post { window.setBackgroundDrawable(null) }
@@ -88,6 +101,11 @@ class MainActivity : Activity(), BoardController.Host {
         super.onStart()
         controller.reloadToolbarSide() // Settings may have moved it
         controller.attach()
+        DataManager.addListener(modeListener)
+        val boardOn = Modes.isOn(this, DataManager.MODE_BOARD)
+        findViewById<View>(R.id.btn_gallery)?.visibility = if (boardOn) View.VISIBLE else View.GONE
+        if (!boardOn && gallery.isShowing) gallery.hide()
+        updateBackHandling()
         PracticeTimer.hostShown()
         // Website version only: a newer RefPad on GitHub is offered at most once a day.
         window.decorView.postDelayed({ if (!isFinishing) AppUpdater.checkOnStart(this) }, 4000)
@@ -95,9 +113,11 @@ class MainActivity : Activity(), BoardController.Host {
 
     override fun onStop() {
         controller.detach()
+        DataManager.removeListener(modeListener)
         PracticeTimer.hostHidden()
         BoardFiles.saveIfNeeded(this)
         DataManager.saveNow()
+        DataManager.saveThumbnail() // the gallery shows the board as you left it
         super.onStop()
     }
 
@@ -110,14 +130,23 @@ class MainActivity : Activity(), BoardController.Host {
 
     private var backCallback: OnBackInvokedCallback? = null
 
-    /** Android 13+: while a menu is open, Back closes the menu instead of leaving the app. */
-    private fun updateBackHandling(menuShowing: Boolean) {
-        if (Build.VERSION.SDK_INT < 33) return
-        if (menuShowing && backCallback == null) {
-            val cb = OnBackInvokedCallback { controller.menu.dismiss() }
+    /** What Back does right now: close a menu, go to the gallery, or nothing (leave RefPad). */
+    private fun backAction(): (() -> Unit)? = when {
+        controller.menu.isShowing -> { { controller.menu.dismiss() } }
+        // The gallery is the home screen: Back from any mode goes there, and Back there leaves RefPad.
+        !gallery.isShowing && Modes.isOn(this, DataManager.MODE_BOARD) -> { { gallery.show() } }
+        else -> null
+    }
+
+    /** Android 13+: Back is only taken over while it has something to do inside RefPad. */
+    private fun updateBackHandling() {
+        if (Build.VERSION.SDK_INT < 33 || !::gallery.isInitialized) return
+        val wanted = backAction() != null
+        if (wanted && backCallback == null) {
+            val cb = OnBackInvokedCallback { backAction()?.invoke() }
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
             backCallback = cb
-        } else if (!menuShowing) {
+        } else if (!wanted && backCallback != null) {
             backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
             backCallback = null
         }
@@ -125,7 +154,8 @@ class MainActivity : Activity(), BoardController.Host {
 
     @Deprecated("Used on Android 12 and older only; newer versions use the callback above")
     override fun onBackPressed() {
-        if (controller.menu.isShowing) controller.menu.dismiss() else super.onBackPressed()
+        val action = backAction()
+        if (action != null) action() else super.onBackPressed()
     }
 
     // ---------------------------------------------------------------- Edge to edge
@@ -270,6 +300,8 @@ class MainActivity : Activity(), BoardController.Host {
     override fun showHistory() = HistoryDialog.show(this, overlay = false)
 
     override val canFloat = true
+    override val hasGallery: Boolean get() = Modes.isOn(this, DataManager.MODE_BOARD)
+    override fun showGallery() = gallery.show()
 
     override fun toolbarCollapsedChanged(collapsed: Boolean) {
         findViewById<View>(R.id.main_root).requestApplyInsets()
@@ -300,7 +332,10 @@ class MainActivity : Activity(), BoardController.Host {
         if (requestCode == REQ_CREATE_BOARD && resultCode != RESULT_OK) BoardFiles.afterSaveAs = null
         if (resultCode != RESULT_OK) return
         when (requestCode) {
-            REQ_OPEN_BOARD -> data?.data?.let { controller.openBoard(it) }
+            REQ_OPEN_BOARD -> data?.data?.let {
+                gallery.hide() // the opened file becomes a board in the gallery and shows now
+                controller.openBoard(it)
+            }
             REQ_CREATE_BOARD -> data?.data?.let { BoardFiles.created(this, it) }
             REQ_EXPORT -> data?.data?.let { BoardExport.export(this, it) }
             REQ_IMAGES -> Importer.importImages(this, Importer.urisFrom(data), pendingTarget)

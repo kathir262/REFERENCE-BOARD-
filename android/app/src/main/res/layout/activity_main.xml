@@ -46,6 +46,14 @@
         android:paddingStart="18dp"
         android:paddingEnd="8dp">
 
+        <ImageButton
+            android:id="@+id/btn_gallery"
+            style="@style/IconButton"
+            android:layout_marginStart="-10dp"
+            android:layout_marginEnd="4dp"
+            android:contentDescription="@string/all_boards"
+            android:src="@drawable/ic_grid" />
+
         <TextView
             android:id="@+id/tv_app_title"
             android:layout_width="wrap_content"

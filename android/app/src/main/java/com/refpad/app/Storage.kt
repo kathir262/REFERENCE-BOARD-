@@ -31,7 +31,10 @@ object Storage {
         val mode: Int,
         val boardUri: String?,
         val boardName: String,
-        val boardDirty: Boolean
+        val boardDirty: Boolean,
+        /** The board's id in the board library ("" in files saved before the library existed). */
+        val boardId: String = "",
+        val boardEdited: Long = 0L
     )
 
     private val main = Handler(Looper.getMainLooper())
@@ -81,28 +84,9 @@ object Storage {
 
     fun encode(
         items: List<RefBoardItem>, practice: List<Pose>, practiceIndex: Int, docs: List<ViewerDoc>, mode: Int,
-        boardUri: String?, boardName: String, boardDirty: Boolean
+        boardUri: String?, boardName: String, boardDirty: Boolean, boardId: String, boardEdited: Long
     ): String {
-        val itemsJson = JSONArray()
-        for (it in items) {
-            val j = JSONObject()
-                .put("x", it.x.toDouble())
-                .put("y", it.y.toDouble())
-                .put("s", it.scale.toDouble())
-                .put("r", it.rotation)
-                .put("fl", it.flipped)
-                .put("g", it.grayscale)
-            val img = it.image
-            if (img != null) j.put("f", img.fileName)
-            else j.put("n", it.note).put("nw", it.noteW.toDouble()).put("nh", it.noteH.toDouble())
-            it.crop?.let { c -> j.put("c", JSONArray().put(c.left.toDouble()).put(c.top.toDouble()).put(c.right.toDouble()).put(c.bottom.toDouble())) }
-            if (it.opacity < 1f) j.put("o", it.opacity.toDouble())
-            if (it.locked) j.put("lk", true)
-            if (it.grid > 0) j.put("gd", it.grid)
-            if (it.values > 0) j.put("vs", it.values)
-            if (it.blur) j.put("bl", true)
-            itemsJson.put(j)
-        }
+        val itemsJson = encodeItems(items)
         val practiceJson = JSONArray()
         for (p in practice) {
             when (p) {
@@ -133,7 +117,34 @@ object Storage {
             .put("bu", boardUri ?: "")
             .put("bn", boardName)
             .put("bd", boardDirty)
+            .put("bid", boardId)
+            .put("be", boardEdited)
             .toString()
+    }
+
+    /** The board's pictures and notes, as stored in state.json and in the board library. */
+    fun encodeItems(items: List<RefBoardItem>): JSONArray {
+        val itemsJson = JSONArray()
+        for (it in items) {
+            val j = JSONObject()
+                .put("x", it.x.toDouble())
+                .put("y", it.y.toDouble())
+                .put("s", it.scale.toDouble())
+                .put("r", it.rotation)
+                .put("fl", it.flipped)
+                .put("g", it.grayscale)
+            val img = it.image
+            if (img != null) j.put("f", img.fileName)
+            else j.put("n", it.note).put("nw", it.noteW.toDouble()).put("nh", it.noteH.toDouble())
+            it.crop?.let { c -> j.put("c", JSONArray().put(c.left.toDouble()).put(c.top.toDouble()).put(c.right.toDouble()).put(c.bottom.toDouble())) }
+            if (it.opacity < 1f) j.put("o", it.opacity.toDouble())
+            if (it.locked) j.put("lk", true)
+            if (it.grid > 0) j.put("gd", it.grid)
+            if (it.values > 0) j.put("vs", it.values)
+            if (it.blur) j.put("bl", true)
+            itemsJson.put(j)
+        }
+        return itemsJson
     }
 
     fun saveAsync(json: String) {
@@ -173,7 +184,7 @@ object Storage {
     private fun load(): State? {
         tmpDir.deleteRecursively()
         if (!stateFile.exists()) {
-            deleteUnused(emptySet(), emptySet())
+            deleteUnused(BoardLibrary.imagesUsed(), emptySet())
             return null
         }
         val json = JSONObject(stateFile.readText())
@@ -187,33 +198,7 @@ object Storage {
             return img
         }
 
-        val items = ArrayList<RefBoardItem>()
-        val itemsJson = json.optJSONArray("items") ?: JSONArray()
-        for (i in 0 until itemsJson.length()) {
-            val j = itemsJson.optJSONObject(i) ?: continue
-            val isNote = !j.has("f") && j.has("n")
-            val img = if (isNote) null else image(j.optString("f")) ?: continue
-            val item = RefBoardItem(
-                image = img,
-                x = j.optDouble("x", 0.0).toFloat(),
-                y = j.optDouble("y", 0.0).toFloat(),
-                scale = j.optDouble("s", img?.let { RefBoardItem.defaultScaleFor(it).toDouble() } ?: 1.0).toFloat()
-                    .coerceIn(RefBoardItem.MIN_SCALE, RefBoardItem.MAX_SCALE),
-                rotation = if (isNote) 0 else ((j.optInt("r", 0) % 360 + 360) % 360 / 90) * 90,
-                flipped = !isNote && j.optBoolean("fl", false),
-                grayscale = j.optBoolean("g", false),
-                crop = if (img == null) null else readCrop(j.optJSONArray("c"), img),
-                opacity = j.optDouble("o", 1.0).toFloat().coerceIn(0.1f, 1f),
-                locked = j.optBoolean("lk", false),
-                grid = j.optInt("gd", 0).coerceIn(0, 12),
-                values = j.optInt("vs", 0).takeIf { it in 2..5 } ?: 0,
-                blur = j.optBoolean("bl", false),
-                note = if (isNote) j.optString("n") else "",
-                noteW = j.optDouble("nw", RefBoardItem.NOTE_WIDTH.toDouble()).toFloat().coerceAtLeast(40f),
-                noteH = j.optDouble("nh", 100.0).toFloat().coerceAtLeast(20f)
-            )
-            items.add(item)
-        }
+        val items = decodeItems(json.optJSONArray("items") ?: JSONArray(), ::image)
 
         val poses = ArrayList<Pose>()
         val pdfExists = HashMap<String, Boolean>()
@@ -243,11 +228,43 @@ object Storage {
             docs.add(ViewerDoc(id, j.optString("t", "PDF"), aspects, j.optDouble("p", 0.0).toFloat(), j.optBoolean("sp", false), marks))
         }
 
-        deleteUnused(images.keys, pdfExists.filterValues { it }.keys)
+        // Pictures of the other boards in the library stay too.
+        deleteUnused(images.keys + BoardLibrary.imagesUsed(), pdfExists.filterValues { it }.keys)
         return State(
             items, poses, json.optInt("pi", 0), docs, json.optInt("m", DataManager.MODE_BOARD),
-            json.optString("bu").ifEmpty { null }, json.optString("bn", ""), json.optBoolean("bd", false)
+            json.optString("bu").ifEmpty { null }, json.optString("bn", ""), json.optBoolean("bd", false),
+            json.optString("bid", ""), json.optLong("be", 0L)
         )
+    }
+
+    /** Pictures and notes from [a]; [image] finds a stored picture by file name (null: it is gone, skip it). */
+    fun decodeItems(a: JSONArray, image: (String) -> RefImage?): List<RefBoardItem> {
+        val items = ArrayList<RefBoardItem>()
+        for (i in 0 until a.length()) {
+            val j = a.optJSONObject(i) ?: continue
+            val isNote = !j.has("f") && j.has("n")
+            val img = if (isNote) null else image(j.optString("f")) ?: continue
+            items.add(RefBoardItem(
+                image = img,
+                x = j.optDouble("x", 0.0).toFloat(),
+                y = j.optDouble("y", 0.0).toFloat(),
+                scale = j.optDouble("s", img?.let { RefBoardItem.defaultScaleFor(it).toDouble() } ?: 1.0).toFloat()
+                    .coerceIn(RefBoardItem.MIN_SCALE, RefBoardItem.MAX_SCALE),
+                rotation = if (isNote) 0 else ((j.optInt("r", 0) % 360 + 360) % 360 / 90) * 90,
+                flipped = !isNote && j.optBoolean("fl", false),
+                grayscale = j.optBoolean("g", false),
+                crop = if (img == null) null else readCrop(j.optJSONArray("c"), img),
+                opacity = j.optDouble("o", 1.0).toFloat().coerceIn(0.1f, 1f),
+                locked = j.optBoolean("lk", false),
+                grid = j.optInt("gd", 0).coerceIn(0, 12),
+                values = j.optInt("vs", 0).takeIf { it in 2..5 } ?: 0,
+                blur = j.optBoolean("bl", false),
+                note = if (isNote) j.optString("n") else "",
+                noteW = j.optDouble("nw", RefBoardItem.NOTE_WIDTH.toDouble()).toFloat().coerceAtLeast(40f),
+                noteH = j.optDouble("nh", 100.0).toFloat().coerceAtLeast(20f)
+            ))
+        }
+        return items
     }
 
     /** A saved crop [left, top, right, bottom] in picture pixels, or null if missing or not usable. */

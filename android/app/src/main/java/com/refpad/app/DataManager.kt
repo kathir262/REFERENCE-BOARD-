@@ -100,6 +100,12 @@ object DataManager {
     /** Goes up whenever a different board is shown, so imports into the old one stop. */
     var boardEpoch = 0
         private set
+    /** The board's id in the board library (every board is kept there and saves itself). */
+    var boardId: String = ""
+        private set
+    /** When the board last changed (the gallery sorts by it). */
+    var boardEdited = 0L
+        private set
     private var appContext: Context? = null
     private val autoSave = Runnable { appContext?.let { BoardFiles.saveCurrent(it, quiet = true) } }
 
@@ -110,6 +116,7 @@ object DataManager {
         background = context.getSharedPreferences("refpad", Context.MODE_PRIVATE).getInt("board_bg", BG_DARK)
             .coerceIn(BG_DARK, BG_LIGHT)
         Storage.init(context.applicationContext)
+        BoardLibrary.init(context.applicationContext)
         PracticeTimer.init(context.applicationContext)
         PracticeHistory.init(context.applicationContext)
         Storage.loadAsync { state ->
@@ -125,11 +132,18 @@ object DataManager {
                 boardUri = kept
                 boardName = state.boardName
                 boardDirty = state.boardDirty || (state.boardUri != null && kept == null)
+                boardId = state.boardId
+                boardEdited = state.boardEdited
                 // Reopen the mode you were in, if it still has something to show.
                 if (mode == MODE_BOARD && state.mode != MODE_BOARD &&
                     (state.mode != MODE_PDF || docs.isNotEmpty()) && (state.mode != MODE_PRACTICE || practice.isNotEmpty())
                 ) mode = state.mode
             }
+            // Boards from before the library existed join it now (the first save writes them there).
+            if (boardId.isEmpty()) boardId = Storage.newId()
+            if (boardEdited == 0L) boardEdited = System.currentTimeMillis()
+            // A mode turned off in Settings doesn't open by itself.
+            if (!Modes.isOn(context, mode)) mode = Modes.first(context)
             restored = true
             forgetHistory()
             each { it.onBoardChanged() }
@@ -139,9 +153,20 @@ object DataManager {
             each { it.onStatusChanged() }
             each { it.onBoardFileChanged() }
             requestFit()
-            // Anything imported while we were still loading needs saving now.
-            if (state == null || items.size != state.items.size || practice.size != state.practice.size) scheduleSave()
+            // Saved now so the board is in the library (and has a preview) before the gallery lists it.
+            saveNow()
+            saveThumbnail()
+            val waiting = ArrayList(afterRestore)
+            afterRestore.clear()
+            for (a in waiting) a()
         }
+    }
+
+    private val afterRestore = ArrayList<() -> Unit>()
+
+    /** Runs [action] once the saved board has been read back (right away if it already has). */
+    fun whenRestored(action: () -> Unit) {
+        if (restored) action() else afterRestore.add(action)
     }
 
     fun addListener(l: Listener) {
@@ -304,6 +329,7 @@ object DataManager {
 
     private fun markDirty() {
         boardVersion++
+        boardEdited = System.currentTimeMillis()
         if (!boardDirty) {
             boardDirty = true
             each { it.onBoardFileChanged() }
@@ -329,10 +355,22 @@ object DataManager {
         scheduleSave()
     }
 
-    /** Shows another board: one opened from a file, or a new empty one ([dirty]: not saved anywhere yet). */
-    fun replaceBoard(newItems: List<RefBoardItem>, uri: String?, name: String, dirty: Boolean = false) {
+    /**
+     * Shows another board: one from the library ([id]), one opened from a file, or a new empty one
+     * ([dirty]: not saved to a file). The board on screen is kept in the library first.
+     */
+    fun replaceBoard(
+        newItems: List<RefBoardItem>, uri: String?, name: String, dirty: Boolean = false,
+        id: String? = null, edited: Long = 0L
+    ) {
+        if (restored) {
+            saveNow()
+            saveThumbnail()
+        }
         main.removeCallbacks(autoSave)
         boardEpoch++
+        boardId = id ?: uri?.let { BoardLibrary.idForUri(it) } ?: Storage.newId()
+        boardEdited = if (edited > 0L) edited else System.currentTimeMillis()
         items.clear()
         items.addAll(newItems)
         forgetHistory()
@@ -555,6 +593,72 @@ object DataManager {
     fun saveNow() {
         main.removeCallbacks(saveRunnable)
         if (!restored) return // never overwrite the saved board before it has been read back
-        Storage.saveAsync(Storage.encode(items, practice, practiceIndex, docs, mode, boardUri, boardName, boardDirty))
+        Storage.saveAsync(Storage.encode(items, practice, practiceIndex, docs, mode, boardUri, boardName, boardDirty, boardId, boardEdited))
+        // The board library keeps every board that has something on it or a name.
+        if (items.isNotEmpty() || boardName.isNotEmpty()) {
+            BoardLibrary.write(boardId, BoardLibrary.encode(boardName, boardUri, boardEdited, items), boardUri)
+        }
+    }
+
+    /** Redraws the gallery preview of the board on screen (when leaving it). */
+    fun saveThumbnail() {
+        if (!restored || boardId.isEmpty()) return
+        if (items.isEmpty() && boardName.isEmpty()) return
+        BoardLibrary.writeThumb(boardId, items.map { it.snapshot() }, background)
+    }
+
+    /** Pictures in memory right now (shared with a board that is being opened instead of loading them twice). */
+    private fun picturesInMemory(): Map<String, RefImage> {
+        val m = HashMap<String, RefImage>()
+        for (it in items) it.image?.let { img -> m[img.fileName] = img }
+        for (p in practice) if (p is Pose.Image) m[p.image.fileName] = p.image
+        clipboard?.image?.let { m[it.fileName] = it }
+        return m
+    }
+
+    /** Shows the library board [id] (the board on screen is kept in the library). [done] says whether it opened. */
+    fun openFromLibrary(id: String, done: ((Boolean) -> Unit)? = null) {
+        if (id == boardId) {
+            setMode(MODE_BOARD)
+            done?.invoke(true)
+            return
+        }
+        saveNow()
+        saveThumbnail()
+        setStatus("Opening board…")
+        BoardLibrary.load(id, picturesInMemory()) { loaded ->
+            setStatus(null)
+            if (loaded == null) {
+                toast("This board can't be opened")
+                done?.invoke(false)
+                return@load
+            }
+            val ctx = appContext
+            val uri = loaded.uri?.takeIf { ctx == null || hasWriteAccess(ctx, it) }
+            replaceBoard(loaded.items, uri, loaded.name, id = id, edited = loaded.edited)
+            setMode(MODE_BOARD)
+            if (loaded.missing > 0) toast("${loaded.missing} picture${if (loaded.missing == 1) "" else "s"} of this board couldn't be found")
+            done?.invoke(true)
+        }
+    }
+
+    /** Deletes library board [id]. If it is on screen, the newest other board (or a new empty one) takes its place. */
+    fun deleteFromLibrary(id: String, done: () -> Unit) {
+        if (id != boardId) {
+            BoardLibrary.remove(id)
+            done()
+            return
+        }
+        BoardLibrary.list { all ->
+            val next = all.firstOrNull { it.id != id }
+            // Show the next board without first saving the deleted one back into the library.
+            items.clear()
+            boardName = ""
+            BoardLibrary.remove(id)
+            if (next != null) openFromLibrary(next.id) { done() } else {
+                replaceBoard(emptyList(), null, "")
+                done()
+            }
+        }
     }
 }

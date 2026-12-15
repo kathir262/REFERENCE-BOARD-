@@ -73,6 +73,22 @@ class SettingsActivity : Activity() {
             text("Updates come from Google Play", 14f, R.color.text_secondary)
         }
 
+        // Modes on the top bar
+        section("Modes")
+        text("Turn off the modes you don't use. One always stays on.", 14f, R.color.text_secondary)
+        for ((mode, label, detail) in listOf(
+            Triple(DataManager.MODE_BOARD, "Board", "Reference boards and the board gallery"),
+            Triple(DataManager.MODE_PRACTICE, "Practice", "Timed gesture drawing"),
+            Triple(DataManager.MODE_PDF, "PDF", "Reading art books and tutorials")
+        )) {
+            switch(label, detail, Modes.isOn(this, mode)) { on ->
+                if (!Modes.set(this, mode, on)) {
+                    DataManager.toast("One mode has to stay on")
+                    build() // puts the switch back on
+                }
+            }
+        }
+
         // Board
         section("Board")
         text("Background", 15f, R.color.text_primary)

@@ -63,8 +63,8 @@ object BoardExport {
         }
     }
 
-    /** The board drawn into one picture (background thread). */
-    private fun render(items: List<RefBoardItem>, bg: Int): Bitmap {
+    /** The board drawn into one picture (background thread); [maxSide] limits it (small previews for the gallery). */
+    fun render(items: List<RefBoardItem>, bg: Int, maxSide: Int = MAX_SIDE): Bitmap {
         val r = RectF()
         var l = Float.MAX_VALUE
         var t = Float.MAX_VALUE
@@ -83,7 +83,7 @@ object BoardExport {
         val h = (b + MARGIN - t).coerceAtLeast(1f)
         // Sharp enough to show every picture at its own resolution, within the size limits.
         var k = items.filter { !it.isNote }.maxOfOrNull { 1f / it.scale } ?: 1f
-        k = min(k, MAX_SIDE / max(w, h))
+        k = min(k, maxSide / max(w, h))
         if (w * k * h * k > MAX_PIXELS) k = sqrt(MAX_PIXELS / (w * h.toDouble())).toFloat()
         val outW = (w * k).roundToInt().coerceAtLeast(1)
         val outH = (h * k).roundToInt().coerceAtLeast(1)

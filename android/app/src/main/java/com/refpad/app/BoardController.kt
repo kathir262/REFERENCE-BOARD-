@@ -52,6 +52,9 @@ class BoardController(
         /** Full screen only: open the floating window zoomed to this picture. */
         val canFloat: Boolean get() = false
         fun floatItem(item: RefBoardItem) {}
+        /** Full screen only: the gallery of all boards. */
+        val hasGallery: Boolean get() = false
+        fun showGallery() {}
     }
 
     val canvas: RefCanvasView = root.findViewById(R.id.ref_canvas)
@@ -431,7 +434,17 @@ class BoardController(
         DataManager.addListener(this)
         PracticeTimer.addListener(timerListener)
         AppUpdater.addListener(updateListener)
+        applyModeVisibility()
         refreshAll()
+    }
+
+    /** Shows only the modes turned on in Settings; if the one on screen is off, the first one that is on opens. */
+    fun applyModeVisibility() {
+        val ctx = root.context
+        segBoard.visibility = if (Modes.isOn(ctx, DataManager.MODE_BOARD)) View.VISIBLE else View.GONE
+        segPractice.visibility = if (Modes.isOn(ctx, DataManager.MODE_PRACTICE)) View.VISIBLE else View.GONE
+        segPdf.visibility = if (Modes.isOn(ctx, DataManager.MODE_PDF)) View.VISIBLE else View.GONE
+        if (DataManager.restored && !Modes.isOn(ctx, DataManager.mode)) DataManager.setMode(Modes.first(ctx))
     }
 
     fun detach() {
@@ -1182,13 +1195,12 @@ class BoardController(
         val hasItems = DataManager.items.isNotEmpty()
         val hasPictures = DataManager.items.any { !it.isNote }
         val rows = ArrayList<Row>()
-        rows += Header(DataManager.boardTitle + if (DataManager.boardDirty && hasItems) "  •  not saved" else "")
+        rows += Header(DataManager.boardTitle)
+        if (host.hasGallery) rows += Item("All boards", R.drawable.ic_grid) { host.showGallery() }
         rows += Item("New board", R.drawable.ic_add) { newBoard() }
-        rows += Item("Open board…", R.drawable.ic_folder) { host.openBoardFile() }
-        rows += Item("Save board", R.drawable.ic_copy, enabled = hasItems) { saveBoard() }
-        // Phones hide the board name (which has Save as and Recent boards): offer those here instead.
+        // Phones hide the board name (which has rename, copy and files): offer those here instead.
         if (tvTitle == null || !tvTitle.isShown) {
-            rows += Item("Save as, recent boards…", R.drawable.ic_history) { main.post { menu.show(x, y, boardFileRows()) } }
+            rows += Item("Rename, copy, files…", R.drawable.ic_history) { main.post { menu.show(x, y, boardFileRows()) } }
         }
         rows += Header("Board")
         rows += Item("Add a note", R.drawable.ic_note) { addNote(pasteAt) }
@@ -1405,37 +1417,35 @@ class BoardController(
 
     private fun updateTitle() {
         val t = tvTitle ?: return
-        val unsaved = DataManager.boardDirty && DataManager.items.isNotEmpty()
-        t.setTextIfChanged(DataManager.boardTitle + if (unsaved) "  •" else "")
+        t.setTextIfChanged(DataManager.boardTitle)
     }
 
-    /** New / Open / Save / Save as / Recent boards. */
+    /** All boards, rename, new, duplicate, and .refpad files (every board saves itself in the library). */
     private fun boardFileRows(): List<Row> {
-        val ctx = root.context
         val hasItems = DataManager.items.isNotEmpty()
         val rows = ArrayList<Row>()
-        rows += Header(DataManager.boardTitle + if (DataManager.boardDirty && hasItems) "  •  not saved" else "")
+        rows += Header(DataManager.boardTitle)
+        if (host.hasGallery) rows += Item("All boards", R.drawable.ic_grid) { host.showGallery() }
         rows += Item(if (DataManager.boardName.isEmpty()) "Name this board…" else "Rename board…", R.drawable.ic_note) { askBoardName(rename = true) }
         rows += Item("New board", R.drawable.ic_add) { newBoard() }
-        rows += Item("Open board…", R.drawable.ic_folder) { host.openBoardFile() }
-        rows += Item("Save board", R.drawable.ic_copy, enabled = hasItems) { saveBoard() }
-        rows += Item("Save board as…", R.drawable.ic_copy, enabled = hasItems) { host.createBoardFile(DataManager.boardTitle) }
-        val others = BoardFiles.recent(ctx).filter { it.uri != DataManager.boardUri }.take(4)
-        if (others.isNotEmpty()) {
-            rows += Header("Recent boards")
-            for (r in others) rows += Item(r.name, R.drawable.ic_history) { openBoard(Uri.parse(r.uri)) }
-        }
+        rows += Item("Duplicate board", R.drawable.ic_copy, enabled = hasItems) { duplicateBoard() }
+        rows += Item("Save as a .refpad file…", R.drawable.ic_export, enabled = hasItems) { host.createBoardFile(DataManager.boardTitle) }
+        rows += Item("Open a .refpad file…", R.drawable.ic_folder) { host.openBoardFile() }
         return rows
+    }
+
+    private fun duplicateBoard() {
+        DataManager.saveNow() // the copy gets the newest changes
+        val name = "${DataManager.boardTitle} copy"
+        BoardLibrary.duplicate(DataManager.boardId, name) { id ->
+            if (id == null) host.toast("Couldn't copy this board")
+            else DataManager.openFromLibrary(id) { ok -> if (ok) host.toast("Now showing the copy, “$name”") }
+        }
     }
 
     private fun showBoardFileMenu(anchor: View) {
         val (x, y) = anchorBelow(anchor)
         menu.show(x, y, boardFileRows())
-    }
-
-    private fun saveBoard() {
-        if (DataManager.boardUri == null) host.createBoardFile(DataManager.boardTitle)
-        else BoardFiles.saveCurrent(root.context)
     }
 
     private fun newBoard() = beforeSwitch {
@@ -1488,25 +1498,12 @@ class BoardController(
         beforeSwitch { BoardFiles.load(ctx, uri) }
     }
 
-    /** Makes sure the current board is safe before another one is shown, then runs [then]. */
+    /** Before another board is shown: the board on screen is kept in the library (and saved to its file, if it has one). */
     private fun beforeSwitch(then: () -> Unit) {
-        if (DataManager.items.isEmpty() || !DataManager.boardDirty) return then()
-        if (DataManager.boardUri != null) {
-            // A board with a file saves itself first; if that fails, stay on it so nothing is lost.
-            BoardFiles.saveCurrent(root.context, quiet = true) { error ->
-                if (error == null) then() else host.toast("$error Your board is still here.")
-            }
-            return
+        if (DataManager.boardUri != null && DataManager.boardDirty && DataManager.items.isNotEmpty()) {
+            BoardFiles.saveCurrent(root.context, quiet = true)
         }
-        val (x, y) = centre()
-        menu.show(x, y, listOf(
-            Header("Save “${DataManager.boardTitle}” first?"),
-            Item("Save as…", R.drawable.ic_copy) {
-                BoardFiles.afterSaveAs = then
-                host.createBoardFile(DataManager.boardTitle)
-            },
-            Item("Don't save", R.drawable.ic_delete, danger = true, confirm = "Tap again – its pictures will be gone") { then() }
-        ))
+        then()
     }
 
     private fun centre(): Pair<Float, Float> {
