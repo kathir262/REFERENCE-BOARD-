@@ -1,11 +1,15 @@
-"""New / Open / Save / Save as / Recent boards.
+"""Boards as files: the board gallery, New / Open / Save as / Rename.
 
-A board with a file saves itself when you switch to another board or close RefPad, so you never lose work.
-Only an untitled board with pictures asks whether to save it first.
+Every board is a .refpad file. Boards live in Documents\\RefPad Boards (the gallery lists that folder and
+recent boards kept elsewhere) and save themselves a few seconds after each change, when you switch boards
+and when you close RefPad. An untitled board with pictures is saved into that folder when you leave it,
+after RefPad asks for its name.
 """
+import dataclasses
 import os
 from pathlib import Path
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 
 from refpad.core import boards, images
@@ -22,6 +26,31 @@ class BoardFiles:
         self.state = state
         self._saving = False
         self._queue = []
+        # A board with a file saves itself shortly after the last change.
+        self._auto = QTimer(win)
+        self._auto.setSingleShot(True)
+        self._auto.setInterval(3000)
+        self._auto.timeout.connect(self._autosave)
+        state.boardChanged.connect(self._kick)
+
+    def _kick(self):
+        if self.state.board_path:
+            self._auto.start()
+
+    def _autosave(self):
+        st = self.state
+        if st.board_path and st.board_dirty and st.items and not self._saving and not self._queue:
+            self._write(st.board_path, quiet=True)
+
+    def unique_path(self, name: str) -> str:
+        """A new file for a board called `name` in Documents\\RefPad Boards ("name 2" if it is taken)."""
+        folder = boards.default_folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        base = boards.clean_name(name) or "Untitled board"
+        path, n = folder / (base + boards.EXT), 2
+        while path.exists():
+            path, n = folder / f"{base} {n}{boards.EXT}", n + 1
+        return str(path)
 
     # ------------------------------------------------------------------ recent list
 
@@ -42,9 +71,12 @@ class BoardFiles:
         return [it.to_json() for it in st.items], [round(b.cx, 2), round(b.cy, 2), round(b.zoom, 5)]
 
     def save(self, then=None) -> bool:
-        """Ctrl+S. Returns False when the user cancelled the Save dialog."""
+        """Ctrl+S: saves now (an untitled board goes into Documents\\RefPad Boards under its name)."""
         if not self.state.board_path:
-            return self.save_as(then)
+            if not self.state.items:
+                return False
+            self._write(self.unique_path(self.name_for_untitled()), then)
+            return True
         self._write(self.state.board_path, then)
         return True
 
@@ -61,10 +93,11 @@ class BoardFiles:
         self._write(path, then)
         return True
 
-    def _write(self, path: str, then=None):
+    def _write(self, path: str, then=None, quiet: bool = False):
         """Saves the board as it is right now; writes happen one after another on a worker thread."""
         items_json, view = self._snapshot()
-        self._queue.append((path, items_json, view, then))
+        snap = [dataclasses.replace(i) for i in self.state.items]   # for the gallery preview
+        self._queue.append((path, items_json, view, then, snap, quiet))
         if not self._saving:
             self._next()
 
@@ -72,9 +105,10 @@ class BoardFiles:
         if not self._queue:
             return
         self._saving = True
-        path, items_json, view, then = self._queue.pop(0)
+        path, items_json, view, then, snap, quiet = self._queue.pop(0)
         st = self.state
-        st.busy(f"Saving “{Path(path).stem}”…")
+        if not quiet:
+            st.busy(f"Saving “{Path(path).stem}”…")
 
         def done(result):
             self._saving = False
@@ -85,12 +119,23 @@ class BoardFiles:
                 if same or st.board_path is None:
                     st.mark_saved(path)
                 self._remember(path)
-                st.notify(f"Saved “{Path(path).stem}”")
+                if not quiet:
+                    st.notify(f"Saved “{Path(path).stem}”")
             if then:
                 then()
             self._next()
 
-        images.run_async(lambda: boards.write_board(path, items_json, view), done)
+        bg = self.win.board_background()
+
+        def work():
+            from refpad.ui.board_export import render_board
+            try:
+                preview = render_board(snap, bg, max_side=720, small=True) if snap else None
+            except Exception:
+                preview = None   # the board is still saved, just without a gallery picture
+            boards.write_board(path, items_json, view, preview)
+
+        images.run_async(work, done)
 
     def save_now_if_needed(self):
         """On close: a board that has a file is written straight away (it only takes a moment)."""
@@ -105,37 +150,32 @@ class BoardFiles:
                 pass   # the board itself is still kept by RefPad and comes back next time
 
     def _before_switch(self, then):
-        """Makes sure the current board is safe before showing another one, then calls then()."""
+        """Keeps the board on screen before another one is shown, then calls then(): a board with a file saves
+        itself; an untitled one with pictures is saved into Documents\\RefPad Boards (named first)."""
         st = self.state
-        if not st.items or not st.board_dirty:
+        if not st.items:
             return then()
-        if st.board_path:              # has a file: save it quietly
-            return self._write(st.board_path, then)
-        box = QMessageBox(self.win)
-        box.setWindowTitle("Save this board?")
-        box.setText(f"Save “{st.board_name}” before opening another board?")
-        box.setInformativeText(f"It has {len(st.items)} picture{'s' if len(st.items) != 1 else ''}. "
-                               "If you don't save it, it's gone once you switch.")
-        save = box.addButton("Save…", QMessageBox.ButtonRole.AcceptRole)
-        dont = box.addButton("Don't save", QMessageBox.ButtonRole.DestructiveRole)
-        box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(save)
-        box.exec()
-        if box.clickedButton() is save:
-            self.save_as(then)
-        elif box.clickedButton() is dont:
-            then()
+        if st.board_path:
+            return self._write(st.board_path, then, quiet=True) if st.board_dirty else then()
+        self._write(self.unique_path(self.name_for_untitled()), then)
+
+    def name_for_untitled(self) -> str:
+        """The name an untitled board is saved under: the one it was given, or one asked for now."""
+        st = self.state
+        if st.board_suggested:
+            return st.board_suggested
+        return self.ask_name("Name this board", "Name this board", "") or "Untitled board"
 
     # ------------------------------------------------------------------ new / open
 
-    def new_board(self):
+    def new_board(self, mode=BOARD):
+        """An empty canvas right away (name it from its title, or RefPad asks when you leave it)."""
         def go():
             self.state.replace_board([], None, None)
-            self.state.set_mode(BOARD)
-            name = self.ask_name("New board", "Name your new board", "")
-            if name:
-                self.state.name_board(name)
-            self.state.notify(f"New board “{name}”" if name else "New board")
+            self.state.set_mode(mode)
+        st = self.state
+        if not st.items and not st.board_path and not st.board_suggested:
+            return go()   # already an empty, unnamed board
         self._before_switch(go)
 
     # ------------------------------------------------------------------ naming
@@ -250,21 +290,26 @@ class BoardFiles:
     # ------------------------------------------------------------------ menu
 
     def fill_menu(self, m, with_header: bool = True, short: bool = False):
-        """short: the everyday commands only (the board name at the top left has the full list)."""
+        """The board name menu: all boards, rename, new, open, and a copy as a file (boards save themselves)."""
         st = self.state
         if with_header:
-            header(m, st.board_name + ("  •  not saved" if st.board_dirty and st.items else ""))
+            header(m, st.board_name)
+        if getattr(self.win, "gallery", None) is not None:
+            item(m, "All boards", "grid", self.win.show_gallery, shortcut="Ctrl+B")
         item(m, "Rename board…" if self.has_name else "Name this board…", "note", self.rename, shortcut="F2")
         item(m, "New board", "add", self.new_board, shortcut="Ctrl+N")
-        item(m, "Open board…", "folder", self.open_dialog, shortcut="Ctrl+O")
-        item(m, "Save board", "copy", self.save, enabled=bool(st.items) or bool(st.board_path), shortcut="Ctrl+S")
+        item(m, "Open a board file…", "folder", self.open_dialog, shortcut="Ctrl+O")
         if short:
             return
-        item(m, "Save board as…", "copy", self.save_as, enabled=bool(st.items), shortcut="Ctrl+Shift+S")
-        rec = self.recent()
-        current = os.path.normcase(os.path.abspath(st.board_path)) if st.board_path else ""
-        others = [p for p in rec if os.path.normcase(os.path.abspath(p)) != current]
-        if others:
-            header(m, "Recent boards")
-            for p in others[:8]:
-                item(m, Path(p).stem, "history", lambda p=p: self.open(p))
+        item(m, "Save a copy as…", "copy", self.save_as, enabled=bool(st.items), shortcut="Ctrl+Shift+S")
+        if st.board_path:
+            item(m, "Show in folder", "folder", lambda: show_in_folder(st.board_path))
+
+
+def show_in_folder(path: str):
+    """Opens File Explorer with the file selected."""
+    import subprocess
+    try:
+        subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+    except OSError:
+        pass

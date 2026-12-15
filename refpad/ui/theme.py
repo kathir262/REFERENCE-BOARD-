@@ -179,6 +179,24 @@ QToolButton#ToolsBubble {{ background: {ACCENT}; border-radius: 24px; padding: 0
 QToolButton#ToolsBubble:hover {{ background: #FDD835; }}
 QToolButton#ToolsBubble:pressed {{ background: {ACCENT_PRESSED}; }}
 QWidget#MenuTools {{ background: transparent; }}
+QWidget#Gallery {{ background: {BG}; }}
+QScrollArea#GalleryScroll, QWidget#GalleryBody {{ background: transparent; border: none; }}
+QLabel#GalleryTitle {{ font-size: 30px; font-weight: 800; }}
+QFrame#BoardCard {{ background: {SURFACE}; border: 1px solid {STROKE}; border-radius: 20px; }}
+QFrame#BoardCard:hover {{ border-color: {STROKE_STRONG}; background: {RAISED}; }}
+QFrame#BoardCard[current="true"] {{ border: 2px solid {ACCENT}; }}
+QFrame#NewCard {{ background: transparent; border: 2px dashed {STROKE_STRONG}; border-radius: 20px; }}
+QFrame#NewCard:hover {{ border-color: {ACCENT}; }}
+QLabel#CardPreview {{ background: {BG}; border-radius: 12px; color: {DISABLED}; font-size: 12px; }}
+QLabel#CardName {{ font-size: 15px; font-weight: 700; background: transparent; border: none; }}
+QLabel#CardInfo {{ color: {TEXT_2}; font-size: 12px; background: transparent; border: none; }}
+QLabel#CardInfo[current="true"] {{ color: {ACCENT}; }}
+QLabel#PlusCircle {{ background: {ACCENT}; color: {ON_ACCENT}; border-radius: 32px; font-size: 34px; font-weight: 700; border: none; }}
+QPushButton[kind="pill"] {{
+    background: {RAISED}; color: {TEXT}; border: 1px solid {STROKE_STRONG}; border-radius: 19px;
+    min-height: 38px; padding: 0 16px; font-size: 13px; font-weight: 600;
+}}
+QPushButton[kind="pill"]:hover {{ background: #2A2A30; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: {STROKE_STRONG}; border-radius: 4px; min-height: 30px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}

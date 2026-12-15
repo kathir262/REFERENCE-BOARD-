@@ -146,6 +146,8 @@ def start(argv):
 
     if files:
         QTimer.singleShot(250, lambda: win.open_paths(files))
+    else:   # like a drawing app, RefPad opens on the gallery of boards
+        QTimer.singleShot(0, win.show_gallery)
     if "--updated" in flags:
         QTimer.singleShot(600, lambda: win.after_update(True))
     elif "--update-failed" in flags:

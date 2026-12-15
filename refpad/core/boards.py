@@ -51,8 +51,9 @@ def clean_name(name: str) -> str:
 
 # ----------------------------------------------------------------------------- saving
 
-def write_board(path: str, items_json: list, view):
-    """Writes the board to `path` (atomically: a half-written file never replaces a good one)."""
+def write_board(path: str, items_json: list, view, preview: QImage = None):
+    """Writes the board to `path` (atomically: a half-written file never replaces a good one).
+    `preview`: a small picture of the board for the gallery (stored as preview.jpg)."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists() and not zipfile.is_zipfile(target):
@@ -70,6 +71,14 @@ def write_board(path: str, items_json: list, view):
             board = {"app": "RefPad", "format": FORMAT, "view": view,
                      "items": [dict(d, img="images/" + d["img"]) if d.get("img") else d for d in items_json]}
             z.writestr("board.json", json.dumps(board, indent=1), compress_type=zipfile.ZIP_DEFLATED)
+            if preview is not None and not preview.isNull():
+                from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+                data = QByteArray()
+                buf = QBuffer(data)
+                buf.open(QIODevice.OpenModeFlag.WriteOnly)
+                preview.save(buf, "JPG", 85)
+                buf.close()
+                z.writestr("preview.jpg", bytes(data), compress_type=zipfile.ZIP_STORED)
             for name in names:
                 for n in (name, preview_name(name)):
                     src = paths.IMG / n
@@ -86,6 +95,52 @@ def write_board(path: str, items_json: list, view):
                 tmp.unlink()
             except OSError:
                 pass
+
+
+# ----------------------------------------------------------------------------- the gallery
+
+def read_preview(path: str):
+    """The board's gallery preview (QImage), or None (older files and boards from the tablet have none)."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            if "preview.jpg" not in z.namelist():
+                return None
+            img = QImage.fromData(z.read("preview.jpg"))
+            return None if img.isNull() else img
+    except (OSError, zipfile.BadZipFile, KeyError):
+        return None
+
+
+def summary(path: str):
+    """(pictures, notes) on a board file, or None if it can't be read."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            items = json.loads(z.read("board.json").decode("utf-8")).get("items") or []
+        pics = sum(1 for d in items if d.get("img"))
+        return pics, len(items) - pics
+    except (OSError, zipfile.BadZipFile, KeyError, ValueError):
+        return None
+
+
+def list_library(extra=()):
+    """Boards for the gallery (worker thread): every board in Documents\\RefPad Boards plus `extra` paths
+    (recent boards kept elsewhere), newest first, as dicts: path, name, mtime, pictures, notes."""
+    seen, out = set(), []
+    folder = default_folder()
+    candidates = list(folder.glob("*" + EXT)) if folder.exists() else []
+    candidates += [Path(p) for p in extra]
+    for p in candidates:
+        key = os.path.normcase(os.path.abspath(p))
+        if key in seen or not p.is_file() or p.suffix.lower() != EXT:
+            continue
+        seen.add(key)
+        counts = summary(str(p))
+        if counts is None:
+            continue
+        out.append({"path": str(p), "name": p.stem, "mtime": p.stat().st_mtime,
+                    "pictures": counts[0], "notes": counts[1]})
+    out.sort(key=lambda d: d["mtime"], reverse=True)
+    return out
 
 
 # ----------------------------------------------------------------------------- opening

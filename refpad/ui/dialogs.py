@@ -222,6 +222,19 @@ class SettingsDialog(QDialog):
             self.status.setText(f"You have RefPad {__version__}.")
         self._show_card()
 
+        # Modes
+        lay.addWidget(_section("Modes"))
+        lay.addWidget(_muted("Turn off the modes you don't use. One always stays on."))
+        self.mode_boxes = {}
+        for mode, label in (("board", "Board — reference boards and the board gallery"),
+                            ("practice", "Practice — timed gesture drawing"),
+                            ("pdf", "PDF — reading art books and tutorials")):
+            box = QCheckBox(label)
+            box.setChecked(bool(settings["mode_" + mode]))
+            box.toggled.connect(lambda on, m=mode: self._set_mode(m, on))
+            self.mode_boxes[mode] = box
+            lay.addWidget(box)
+
         # Board
         lay.addWidget(_section("Board and practice background"))
         lay.addWidget(_choices((("dark", "Dark"), ("grey", "Neutral grey"), ("light", "Light")),
@@ -277,6 +290,17 @@ class SettingsDialog(QDialog):
         close.clicked.connect(self.accept)
         bottom.addWidget(close)
         outer.addLayout(bottom)
+
+    def _set_mode(self, mode: str, on: bool):
+        if not on and not any(settings["mode_" + m] for m in self.mode_boxes if m != mode):
+            box = self.mode_boxes[mode]
+            box.blockSignals(True)
+            box.setChecked(True)
+            box.blockSignals(False)
+            self.status.setText("One mode has to stay on.")
+            return
+        settings["mode_" + mode] = on
+        self.win.apply_modes()
 
     def _show_card(self):
         rel = self.win.update_rel

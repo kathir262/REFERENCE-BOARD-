@@ -26,6 +26,7 @@ from refpad.core.timer import clock, interval_label
 from refpad.settings import settings
 from refpad.ui import theme
 from refpad.ui.board_files import BoardFiles
+from refpad.ui.board_gallery import BoardGallery
 from refpad.ui.board_view import BoardView
 from refpad.ui.pdf_pages import PdfPagesDialog
 from refpad.ui.pdf_panel import PdfPagesPanel, SearchBar
@@ -97,7 +98,9 @@ class MainWindow(QWidget):
         self.files = BoardFiles(self, state)
         self._build_actions()
         self._build_ui()
+        self.gallery = BoardGallery(self)
         self._connect()
+        self.apply_modes()
         self._restore_geometry(False)
         if settings["float_mode"]:
             self.set_float(True, initial=True)
@@ -188,6 +191,7 @@ class MainWindow(QWidget):
         self.a_fullscreen = A("Full screen", "open_full", self.toggle_fullscreen, "F11")
         self.a_about = A("About RefPad and privacy", "info", self.show_about, "F1")
         self.a_settings = A("Settings", "settings", self.show_settings, "Ctrl+,")
+        self.a_gallery = A("All boards", "grid", self.show_gallery, "Ctrl+B")
         self.a_hide_bar = A("Hide", "tools_hide", lambda: self.set_toolbar_hidden(True),
                             tip="Fold the tool bar into a small round button")
         self.a_chime = A("Chime when the pose changes", "timer", self.toggle_chime, checkable=True)
@@ -228,7 +232,9 @@ class MainWindow(QWidget):
         self.btn_add = IconButton("add", "Add images or PDFs", 40, theme.ACCENT)
         self.btn_float = IconButton("float", "Float on top of other apps  (Ctrl+T)", 40)
         self.btn_menu = IconButton("more", "More", 40)
+        self.btn_gallery = IconButton("grid", "All boards  (Ctrl+B)", 40)
         tl.addWidget(logo)
+        tl.addWidget(self.btn_gallery)
         tl.addWidget(self.title)
         tl.addSpacing(14)
         tl.addWidget(self.segments)
@@ -558,6 +564,7 @@ class MainWindow(QWidget):
         self.btn_float.clicked.connect(self.toggle_float)
         self.btn_full.clicked.connect(self.toggle_float)
         self.btn_menu.clicked.connect(lambda: self.show_main_menu(self.btn_menu))
+        self.btn_gallery.clicked.connect(self.show_gallery)
         self.title.clicked.connect(lambda: self.show_boards_menu(self.title))
         self.state.boardFileChanged.connect(self._sync_title)
         self.state.task.connect(lambda text, stop: self.chip.show_message(text, True, stop, "STOP"))
@@ -1587,6 +1594,8 @@ class MainWindow(QWidget):
                 self.showNormal()
         self.float_mode = on
         settings["float_mode"] = on
+        if on and hasattr(self, "gallery"):
+            self.gallery.hide()
         visible = self.isVisible()
         flags = Qt.WindowType.Window
         if on:
@@ -1750,6 +1759,8 @@ class MainWindow(QWidget):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._sync_empty()
+        if hasattr(self, "gallery") and self.gallery.isVisible():
+            self.gallery.setGeometry(self.rect())
 
     def closeEvent(self, e):
         self._save_geometry()
@@ -1762,6 +1773,32 @@ class MainWindow(QWidget):
 
     def show_about(self):
         AboutDialog(self, self.open_update).exec()
+
+    def show_gallery(self):
+        """The board gallery (full window only, and only while the Board mode is on)."""
+        if self.float_mode or not settings["mode_board"]:
+            return
+        self.gallery.open_gallery()
+
+    def board_background(self):
+        return theme.board_colors()[0]
+
+    def apply_modes(self):
+        """Shows only the modes turned on in Settings → Modes; a mode that is off doesn't stay open."""
+        on = {m: bool(settings["mode_" + m]) for m in (BOARD, PRACTICE, PDF)}
+        if not any(on.values()):
+            on[BOARD] = True
+        for seg in (self.segments, self.segments_c):
+            for m, b in seg.buttons.items():
+                b.setVisible(on[m])
+        for a, m in zip(self.a_mode, (BOARD, PRACTICE, PDF)):
+            a.setEnabled(on[m])
+        self.btn_gallery.setVisible(on[BOARD])
+        self.a_gallery.setEnabled(on[BOARD])
+        if not on[BOARD] and self.gallery.isVisible():
+            self.gallery.hide()
+        if not on.get(self.state.mode, True):
+            self.state.set_mode(next(m for m in (BOARD, PRACTICE, PDF) if on[m]))
 
     def show_settings(self):
         SettingsDialog(self).exec()
