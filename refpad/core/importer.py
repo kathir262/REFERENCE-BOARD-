@@ -76,7 +76,7 @@ class Importer:
     def images_to_board(self, paths):
         paths = list(paths)
         if paths:
-            self._to_board(len(paths), lambda: (images.read_image(p) for p in paths))
+            self._to_board(len(paths), lambda: ((images.read_image(p), os.path.abspath(p)) for p in paths))
 
     def qimages_to_board(self, imgs):
         imgs = [i for i in imgs if i is not None and not i.isNull()]
@@ -89,8 +89,9 @@ class Importer:
         st.busy(f"Adding {plural(total, 'image')}…")
 
         def on_item(v):
-            name, w, h = v
+            (name, w, h), src = v
             item = BoardItem(name, w, h)
+            item.src = src   # where it came from (Picture info, Show in folder)
             item.fit_new()
             st.add_items([item])
             counts["ok"] += 1
@@ -101,11 +102,12 @@ class Importer:
             counts["bad"] += 1
 
         def work():
-            for img in source():
+            for entry in source():
+                img, src = entry if isinstance(entry, tuple) else (entry, "")
                 if img is None:
                     images.post(on_bad)
                     continue
-                images.post(on_item, images.store_image(img))
+                images.post(on_item, (images.store_image(img), src))
 
         def finished(result):
             if isinstance(result, Exception):

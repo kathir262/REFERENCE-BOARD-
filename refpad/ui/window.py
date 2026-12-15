@@ -147,6 +147,15 @@ class MainWindow(QWidget):
         self.a_picker = A("Colour", "picker", self.toggle_picker, "I", "Pick a colour from a picture", checkable=True)
         self.a_lock = A("Lock", "lock", self.toggle_lock, "L", "Lock the selected images in place", checkable=True)
         self.a_export = A("Export board as PNG…", "export", self.export_board, "Ctrl+E")
+        self.a_layout = A("Layout", "arrange", self.show_layout_menu, tip="Arrange, make the same size, align")
+        self.a_turn = A("Turn 15° right", "rotate", lambda: self.turn_selected(15), "]")
+        self.a_turn_left = A("Turn 15° left", "rotate_left", lambda: self.turn_selected(-15), "[")
+        self.a_straighten = A("Straighten", "reset", self.straighten_selected)
+        self.a_flip_v = A("Flip upside down", "flip", self.flip_v_selected, "Shift+H")
+        self.a_save_pics = A("Save pictures to a folder…", "export", self.save_pictures)
+        self.a_info = A("Picture info…", "info", self.picture_info, "Alt+Return")
+        self.a_click_through = A("Click-through", "opacity", self.toggle_click_through, checkable=True,
+                                 tip="Clicks go through RefPad to the app below; Ctrl+Shift+X turns it off again")
         self.a_lock_board = A("Lock", "lock", self.toggle_board_lock, "Ctrl+L",
                               "Lock the board: dragging only moves the view, pictures stay put", checkable=True)
         self.a_lock_board.setChecked(bool(settings["board_locked"]))
@@ -197,7 +206,8 @@ class MainWindow(QWidget):
         self.a_chime = A("Chime when the pose changes", "timer", self.toggle_chime, checkable=True)
         self.a_chime.setChecked(bool(settings["chime"]))
         self.board_actions = [self.a_undo, self.a_redo, self.a_crop, self.a_note, self.a_picker, self.a_lock, self.a_export,
-                              self.a_rename, self.a_lock_board,
+                              self.a_rename, self.a_lock_board, self.a_layout, self.a_turn, self.a_turn_left,
+                              self.a_straighten, self.a_flip_v, self.a_save_pics, self.a_info,
                               self.a_image, self.a_flip, self.a_bw, self.a_rotate, self.a_rotate_left, self.a_copy,
                               self.a_delete, self.a_arrange, self.a_select_all, self.a_front, self.a_back]
         self.practice_actions = [self.a_class, self.a_memory, self.a_history,
@@ -348,7 +358,7 @@ class MainWindow(QWidget):
             tb.add_separator()
             T(self.a_note, 4)
             T(self.a_picker, 5)
-            T(self.a_arrange, 0)
+            T(self.a_layout, 0)
             T(self.a_fit, 6)
             T(self.a_lock_board, 13)
         elif mode == PRACTICE:
@@ -912,6 +922,145 @@ class MainWindow(QWidget):
         self.state.auto_arrange()
         self.board.fit_all()
 
+    # ------------------------------------------------------------------ layout, turning, pictures
+
+    def _layout_targets(self):
+        """The selected items (two or more), otherwise the whole board."""
+        sel = self.board.selected
+        return list(sel) if len(sel) >= 2 else list(self.state.items)
+
+    def _layout_menus(self, m):
+        def sub(title, icon_name):
+            s = menu(m)
+            s.setTitle(title)
+            s.setIcon(theme.icon(icon_name, theme.TEXT_2))
+            m.addMenu(s)
+            return s
+        has = bool(self.state.items)
+        a = sub("Arrange", "arrange")
+        a.setEnabled(has)
+        for label, how in (("In rows", "rows"), ("Tightly packed", "packed"), ("By file name", "name"), ("Randomly", "random")):
+            item(a, label, "arrange", lambda h=how: self.do_layout("arrange", h))
+        s = sub("Make the same size", "fit")
+        s.setEnabled(has)
+        for label, how in (("Same height", "height"), ("Same width", "width"), ("Same size", "size")):
+            item(s, label, "fit", lambda h=how: self.do_layout("same", h))
+        al = sub("Align", "arrange")
+        al.setEnabled(len(self._layout_targets()) >= 2)
+        for label, how in (("Left edges", "left"), ("Right edges", "right"), ("Top edges", "top"), ("Bottom edges", "bottom"),
+                           ("In one column (centres)", "hcenter"), ("In one row (centres)", "vcenter")):
+            item(al, label, "arrange", lambda h=how: self.do_layout("align", h))
+        al.addSeparator()
+        item(al, "Spread evenly across", "arrange", lambda: self.do_layout("spread", "x"))
+        item(al, "Spread evenly down", "arrange", lambda: self.do_layout("spread", "y"))
+
+    def show_layout_menu(self):
+        m = menu(self)
+        header(m, "Selected pictures" if len(self.board.selected) >= 2 else "Whole board")
+        self._layout_menus(m)
+        self._popup(m, self.a_layout)
+
+    def do_layout(self, kind: str, how: str):
+        from refpad.core import layout
+        items = self._layout_targets()
+        if not items:
+            return
+        if kind == "arrange":
+            layout.arrange(items, layout.row_width_for(items, self.state.screen_aspect), how)
+        elif kind == "same":
+            layout.same_size(items, how)
+        elif kind == "align":
+            layout.align(items, how)
+        else:
+            layout.distribute(items, how)
+        self.state.edited()
+        if kind == "arrange" and len(items) == len(self.state.items):
+            self.board.fit_all()
+
+    def _turnable(self):
+        pics = [i for i in self.board.selected if not i.is_note and not i.locked]
+        if not pics:
+            self.state.notify("Click a picture first")
+        return pics
+
+    def turn_selected(self, degrees: float):
+        from refpad.core.store import normalize_angle
+        for it in self._turnable():
+            it.angle = normalize_angle(it.angle + degrees)
+        self.state.edited(merge="turn")
+
+    def straighten_selected(self):
+        for it in self._turnable():
+            it.angle = 0.0
+        self.state.edited()
+
+    def flip_v_selected(self):
+        """Upside down = mirrored left-right and turned half way round."""
+        for it in self._turnable():
+            it.flip = not it.flip
+            it.rot = (it.rot + 2) % 4
+        self.state.edited()
+
+    def save_pictures(self):
+        """The selected pictures (or all of them) as files in a folder, at the size RefPad keeps them."""
+        pics = [i for i in (self.board.selected or self.state.items) if not i.is_note]
+        if not pics:
+            return self.state.notify("No pictures to save")
+        folder = QFileDialog.getExistingDirectory(self, "Save pictures to a folder", str(Path.home() / "Pictures"))
+        if not folder:
+            return
+        import shutil
+        saved = 0
+        for n, it in enumerate(pics, start=1):
+            src = paths.IMG / it.image
+            if not src.exists():
+                continue
+            stem = Path(it.src).stem if it.src else f"{self.state.board_name} {n}"
+            target = Path(folder) / f"{stem}{src.suffix}"
+            k = 2
+            while target.exists():
+                target = Path(folder) / f"{stem} ({k}){src.suffix}"
+                k += 1
+            try:
+                shutil.copyfile(src, target)
+                saved += 1
+            except OSError:
+                pass
+        self.state.notify(f"Saved {saved} picture{'s' if saved != 1 else ''} to {folder}")
+
+    def picture_info(self):
+        pics = [i for i in self.board.selected if not i.is_note]
+        if len(pics) != 1:
+            return self.state.notify("Click one picture first")
+        from refpad.ui.dialogs import PictureInfoDialog
+        PictureInfoDialog(self, pics[0]).exec()
+
+    # ------------------------------------------------------------------ click-through
+
+    def toggle_click_through(self):
+        """Clicks and the pen go through the floating window to the app below (Ctrl+Shift+X anywhere turns it off)."""
+        on = self.a_click_through.isChecked()
+        if on and not self.float_mode:
+            self.set_float(True)
+        geo = self.geometry()
+        self.setWindowFlag(Qt.WindowType.WindowTransparentForInput, on)
+        self.setGeometry(geo)
+        self.show()
+        from refpad.ui import hotkey
+        if on:
+            ok = hotkey.register(self.click_through_off)
+            self.state.notify("Click-through on: clicks go to the app below · " +
+                              ("press Ctrl+Shift+X to turn it off" if ok else "click RefPad on the taskbar to turn it off"))
+            self._ct_since = time.monotonic()
+        else:
+            hotkey.unregister()
+            self.state.notify("Click-through off")
+
+    def click_through_off(self):
+        if self.a_click_through.isChecked():
+            self.a_click_through.setChecked(False)
+            self.toggle_click_through()
+
     def fit(self):
         mode = self.state.mode
         if mode == BOARD:
@@ -1326,11 +1475,13 @@ class MainWindow(QWidget):
         header(m, "Window")
         if self.float_mode:
             item(m, "Back to the full window", "open_full", self.toggle_float, shortcut="Ctrl+T")
+            m.addAction(self.a_click_through)
             item(m, f"See-through ({round(self.windowOpacity() * 100)}%)", "opacity", self.cycle_opacity)
             item(m, "Minimise", "minimize", self.showMinimized)
         else:
             item(m, "Float on top of other apps", "float", self.toggle_float, shortcut="Ctrl+T")
             m.addAction(self.a_pin)
+            m.addAction(self.a_click_through)
             item(m, "Exit full screen" if self.isFullScreen() else "Full screen", "open_full", self.toggle_fullscreen, shortcut="F11")
             if self.toolbar_folded():
                 item(m, "Show the tool bar", "tools_show", lambda: self.set_toolbar_hidden(False))
@@ -1350,7 +1501,7 @@ class MainWindow(QWidget):
         item(m, "Import folder", "folder", lambda: self.pick_folder(BOARD))
         if not short:
             item(m, "Fit everything", "fit", self.board.fit_all, enabled=has, shortcut="F")
-            item(m, "Arrange in rows", "arrange", self.arrange, enabled=has, shortcut="Ctrl+Shift+A")
+            self._layout_menus(m)
         item(m, "Select all", "arrange", self.board.select_all, enabled=has, shortcut="Ctrl+A")
         item(m, "Practise with these images", "timer", lambda: self.importer.board_to_practice(st.items), enabled=has)
         if not short:
@@ -1392,6 +1543,17 @@ class MainWindow(QWidget):
         item(m, "Bring to front", "arrange", lambda: self.state.bring_to_front(list(sel)), shortcut="PgUp")
         item(m, "Send to back", "arrange", lambda: self.state.send_to_back(list(sel)), shortcut="PgDown")
         if pics:
+            item(m, "Turn 15° right", "rotate", lambda: self.turn_selected(15), shortcut="]")
+            item(m, "Turn 15° left", "rotate_left", lambda: self.turn_selected(-15), shortcut="[")
+            if any(i.angle for i in pics):
+                item(m, "Straighten", "reset", self.straighten_selected)
+            item(m, "Flip upside down", "flip", self.flip_v_selected, shortcut="Shift+H")
+            if len(sel) >= 2:
+                self._layout_menus(m)
+            if len(pics) == 1:
+                item(m, "Picture info…", "info", self.picture_info, shortcut="Alt+Enter")
+            item(m, "Save " + ("this picture" if len(pics) == 1 else "these pictures") + " to a folder…", "export",
+                 self.save_pictures)
             item(m, "Practise with " + ("this image" if len(pics) <= 1 else "these images"), "timer",
                  lambda: self.importer.board_to_practice(pics))
             item(m, "Reset size and look", "reset", lambda: self._edit_selected(lambda i: i.reset()))
@@ -1750,6 +1912,9 @@ class MainWindow(QWidget):
         QTimer.singleShot(0, self.layout_overlays)
 
     def changeEvent(self, e):
+        if (e.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and self.a_click_through.isChecked()
+                and time.monotonic() - getattr(self, "_ct_since", 0) > 1.5):
+            QTimer.singleShot(0, self.click_through_off)
         if e.type() == QEvent.Type.WindowStateChange and self.isMinimized():
             self.timer.pause()          # no one is looking: pause and free memory
             images.cache.trim()

@@ -28,11 +28,16 @@ def render_board(items, bg: QColor, max_side: float = MAX_SIDE, small: bool = Fa
     p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     for it in items:
-        b = it.bounds()
+        b = it.frame()
         target = QRectF((b.left() - r.left()) * k, (b.top() - r.top()) * k, b.width() * k, b.height() * k)
         if it.is_note:
             paint_note(p, it, target, it.scale * k)
             continue
+        p.save()
+        if it.angle:
+            p.translate(target.center())
+            p.rotate(it.angle)
+            p.translate(-target.center())
         src = None
         if small:
             from refpad.core.store import preview_name
@@ -40,6 +45,7 @@ def render_board(items, bg: QColor, max_side: float = MAX_SIDE, small: bool = Fa
             src = images.read_image(str(pv)) if pv.exists() else None
         src = src or images.read_image(str(paths.IMG / it.image))
         if src is None:
+            p.restore()
             continue
         pic = images.item_picture(it, src)
         p.setOpacity(it.opacity)
@@ -47,5 +53,6 @@ def render_board(items, bg: QColor, max_side: float = MAX_SIDE, small: bool = Fa
         p.setOpacity(1.0)
         if it.grid:
             paint_grid(p, target, it.grid)
+        p.restore()
     p.end()
     return out

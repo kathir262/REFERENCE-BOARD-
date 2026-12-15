@@ -10,7 +10,8 @@ import dataclasses
 import math
 
 from PySide6.QtCore import QElapsedTimer, QEvent, QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPixmap, QTransform
+from PySide6.QtGui import (QColor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPixmap,
+                           QPolygonF, QTransform)
 from PySide6.QtWidgets import QPlainTextEdit, QWidget
 
 from refpad.core import images
@@ -154,17 +155,49 @@ class BoardView(QWidget):
         t.translate(-self.cx, -self.cy)
         return t
 
+    def _turn(self, it) -> QTransform:
+        """Screen transform that turns the item's frame by its free angle around its centre."""
+        t = QTransform()
+        if it.angle:
+            c = self.screen_rect(it).center()
+            t.translate(c.x(), c.y())
+            t.rotate(it.angle)
+            t.translate(-c.x(), -c.y())
+        return t
+
+    def _local(self, it, p: QPointF) -> QPointF:
+        """A screen point as it lies on the item before its free angle."""
+        return self._turn(it).inverted()[0].map(p) if it.angle else p
+
+    def screen_bounds(self, it) -> QRectF:
+        r = self.screen_rect(it)
+        return self._turn(it).mapRect(r) if it.angle else r
+
     def item_at(self, p: QPointF):
         for it in reversed(self.state.items):
-            if self.screen_rect(it).contains(p):
+            if self.screen_rect(it).contains(self._local(it, p)):
                 return it
         return None
+
+    def _corner(self, it) -> QPointF:
+        return self._turn(it).map(self.screen_rect(it).bottomRight())
+
+    def _rotate_handle(self, it) -> QPointF:
+        """The round handle above the picture that turns it."""
+        r = self.screen_rect(it)
+        return self._turn(it).map(QPointF(r.center().x(), r.top() - 26))
 
     def _handle_hit(self, p: QPointF) -> bool:
         if len(self.selected) != 1 or self.selected[0].locked or self._crop:
             return False
-        br = self.screen_rect(self.selected[0]).bottomRight()
+        br = self._corner(self.selected[0])
         return math.hypot(p.x() - br.x(), p.y() - br.y()) <= HANDLE_R + 6
+
+    def _rotate_hit(self, p: QPointF) -> bool:
+        if len(self.selected) != 1 or self.selected[0].locked or self._crop or self.selected[0].is_note:
+            return False
+        h = self._rotate_handle(self.selected[0])
+        return math.hypot(p.x() - h.x(), p.y() - h.y()) <= HANDLE_R + 6
 
     # ------------------------------------------------------------------ selection
 
@@ -304,8 +337,14 @@ class BoardView(QWidget):
         need_bake = False
         for it in items:
             r = self.screen_rect(it)
-            if r.intersects(view) and r.width() >= 1 and r.height() >= 1:
-                need_bake |= self._draw_item(p, it, r)
+            if self.screen_bounds(it).intersects(view) and r.width() >= 1 and r.height() >= 1:
+                if it.angle and not it.is_note:
+                    p.save()
+                    p.setTransform(self._turn(it), True)
+                    need_bake |= self._draw_item(p, it, r)
+                    p.restore()
+                else:
+                    need_bake |= self._draw_item(p, it, r)
         if need_bake and self._drag is None and self._target is None and not self._idle.isActive():
             self._idle.start()
         if self._crop:
@@ -314,6 +353,13 @@ class BoardView(QWidget):
             self._paint_selection(p)
         if self._picking and self._pick:
             self._paint_loupe(p)
+        d = self._drag
+        if d is not None and d.get("kind") == "band":
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            pen = QPen(theme.color(theme.ACCENT), 1, Qt.PenStyle.DashLine)
+            p.setPen(pen)
+            p.setBrush(QColor(250, 204, 21, 28))
+            p.drawRect(QRectF(d["start"], d["pos"]).normalized())
 
     def _signature(self, it, r: QRectF):
         return (it.image, round(r.width()), round(r.height()), it.rot, it.flip, it.gray, it.crop, it.values, it.blur)
@@ -388,14 +434,23 @@ class BoardView(QWidget):
             r = self.screen_rect(it).adjusted(-1, -1, 1, 1)
             p.setPen(pen)
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRect(r)
+            p.drawPolygon(self._turn(it).map(QPolygonF(r)))
             if it.locked:
-                self._paint_lock(p, r.topLeft() + QPointF(8, 8))
+                self._paint_lock(p, self._turn(it).map(r.topLeft()) + QPointF(8, 8))
         if len(self.selected) == 1 and not self.selected[0].locked:
-            br = self.screen_rect(self.selected[0]).bottomRight()
+            it = self.selected[0]
+            br = self._corner(it)
             p.setPen(QPen(theme.color(theme.BG), 2))
             p.setBrush(theme.color(theme.ACCENT))
             p.drawEllipse(br, HANDLE_R, HANDLE_R)
+            if not it.is_note:   # the turn handle: drag it to rotate (15° steps, Shift = free)
+                top = self._turn(it).map(QPointF(self.screen_rect(it).center().x(), self.screen_rect(it).top()))
+                h = self._rotate_handle(it)
+                p.setPen(QPen(theme.color(theme.ACCENT), 1.5))
+                p.drawLine(top, h)
+                p.setPen(QPen(theme.color(theme.BG), 2))
+                p.setBrush(theme.color(theme.ACCENT))
+                p.drawEllipse(h, HANDLE_R, HANDLE_R)
 
     @staticmethod
     def _paint_lock(p: QPainter, at: QPointF):
@@ -421,6 +476,9 @@ class BoardView(QWidget):
         it = it or (self.selected[0] if len(self.selected) == 1 else None)
         if it is None or it.is_note or it.locked:
             return False
+        if it.angle:
+            self.state.notify("Straighten the picture first (right-click → Straighten), then crop it")
+            return True
         self.finish_note()
         self._crop = {"item": it, "crop": it.crop, "cx": it.cx, "cy": it.cy}
         self.set_selected([it])
@@ -822,8 +880,17 @@ class BoardView(QWidget):
             return
         if e.button() != Qt.MouseButton.LeftButton:
             return
+        if self._rotate_hit(pos):
+            it = self.selected[0]
+            self._drag = {"kind": "rotate", "item": it}
+            return
         if self._handle_hit(pos):
             it = self.selected[0]
+            if it.angle:
+                c = self.screen_rect(it).center()
+                self._drag = {"kind": "resize_c", "item": it, "scale": it.scale,
+                              "d0": max(4.0, math.hypot(pos.x() - c.x(), pos.y() - c.y()))}
+                return
             b = it.bounds()
             self._drag = {"kind": "resize", "item": it, "left": b.left(), "top": b.top(),
                           "ew": b.width(), "eh": b.height(), "scale": it.scale}
@@ -846,8 +913,10 @@ class BoardView(QWidget):
             self._drag = {"kind": "move", "start": pos, "moved": False,
                           "origin": [(i, i.cx, i.cy) for i in self.selected if not i.locked]}
         else:
-            if not additive:
-                self.set_selected([])
+            if additive:   # Ctrl or Shift + drag on empty space: select everything the box touches
+                self._drag = {"kind": "band", "start": pos, "pos": pos, "base": list(self.selected)}
+                return
+            self.set_selected([])
             self._drag = {"kind": "pan", "last": pos}
 
     def mouseMoveEvent(self, e):
@@ -876,6 +945,30 @@ class BoardView(QWidget):
                 self.setCursor(Qt.CursorShape.SizeAllCursor)
             else:
                 self.unsetCursor()
+            return
+        if d["kind"] == "rotate":
+            it = d["item"]
+            c = self.screen_rect(it).center()
+            a = math.degrees(math.atan2(pos.y() - c.y(), pos.x() - c.x())) + 90
+            if not (e.modifiers() & Qt.KeyboardModifier.ShiftModifier):
+                a = round(a / 15) * 15
+            from refpad.core.store import normalize_angle
+            it.angle = normalize_angle(a)
+            self.state.moved()
+            return
+        if d["kind"] == "resize_c":
+            it = d["item"]
+            c = self.screen_rect(it).center()
+            f = math.hypot(pos.x() - c.x(), pos.y() - c.y()) / d["d0"]
+            it.scale = max(0.01, d["scale"] * f)
+            self.state.moved()
+            return
+        if d["kind"] == "band":
+            d["pos"] = pos
+            box = QRectF(d["start"], pos).normalized()
+            hit = [it for it in self.state.items if self.screen_bounds(it).intersects(box)]
+            self.set_selected(d["base"] + [it for it in hit if it not in d["base"]])
+            self.update()
             return
         if d["kind"] == "pan":
             delta = pos - d["last"]
@@ -919,7 +1012,7 @@ class BoardView(QWidget):
                 hit = self.item_at(e.position())
                 if hit is not None:
                     self.set_selected([hit])
-        elif d["kind"] == "resize":
+        elif d["kind"] in ("resize", "resize_c", "rotate"):
             self.state.edited()
         self._idle.start()
         self.update()

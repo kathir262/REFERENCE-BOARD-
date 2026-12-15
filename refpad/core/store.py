@@ -51,6 +51,8 @@ class BoardItem:
     values: int = 0     # 0 = off, otherwise the picture in that many grey steps
     blur: bool = False  # "squint": blurred, to judge the big shapes
     note: str = ""      # a text note instead of a picture
+    angle: float = 0.0  # free rotation on top of the quarter turns, degrees (-180..180]
+    src: str = ""       # the file the picture came from, if known (Picture info, Show in folder)
 
     @property
     def is_note(self) -> bool:
@@ -74,18 +76,29 @@ class BoardItem:
         return (self.cw if self.rot % 2 else self.ch) * self.scale
 
     def bounds(self) -> QRectF:
+        """The box the item takes on the board (around the turned picture when it has a free angle)."""
+        ew, eh = self.ew, self.eh
+        if self.angle:
+            a = math.radians(self.angle)
+            c, s = abs(math.cos(a)), abs(math.sin(a))
+            ew, eh = ew * c + eh * s, ew * s + eh * c
+        return QRectF(self.cx - ew / 2, self.cy - eh / 2, ew, eh)
+
+    def frame(self) -> QRectF:
+        """The picture's own rectangle before the free angle (centred on the item)."""
         ew, eh = self.ew, self.eh
         return QRectF(self.cx - ew / 2, self.cy - eh / 2, ew, eh)
 
     def move_to(self, left: float, top: float):
-        self.cx = left + self.ew / 2
-        self.cy = top + self.eh / 2
+        b = self.bounds()
+        self.cx = left + b.width() / 2
+        self.cy = top + b.height() / 2
 
     def fit_new(self):
         self.scale = 1.0 if self.is_note else NEW_ITEM_SIDE / max(self.w, self.h, 1)
 
     def reset(self):
-        self.rot, self.flip, self.gray = 0, False, False
+        self.rot, self.flip, self.gray, self.angle = 0, False, False, 0.0
         self.values, self.blur, self.opacity, self.grid = 0, False, 1.0, 0
         self.fit_new()
 
@@ -112,6 +125,10 @@ class BoardItem:
             d["blur"] = True
         if self.note:
             d["note"] = self.note
+        if self.angle:
+            d["angle"] = round(self.angle, 2)
+        if self.src:
+            d["src"] = self.src
         return d
 
     @staticmethod
@@ -127,7 +144,17 @@ class BoardItem:
         it.values = int(d.get("values", 0)) if int(d.get("values", 0)) in (0, 2, 3, 4, 5) else 0
         it.blur = bool(d.get("blur"))
         it.note = str(d.get("note") or "")
+        try:
+            it.angle = normalize_angle(float(d.get("angle", 0)))
+        except (TypeError, ValueError):
+            it.angle = 0.0
+        it.src = str(d.get("src") or "")
         return it
+
+
+def normalize_angle(a: float) -> float:
+    a = a % 360
+    return a - 360 if a > 180 else a
 
 
 def note_item(text: str, cx: float, cy: float) -> BoardItem:

@@ -1,4 +1,5 @@
 """About RefPad (with the privacy policy and update settings) and the update dialog."""
+import os
 import threading
 import time
 
@@ -346,6 +347,67 @@ class SettingsDialog(QDialog):
             self._show_card()
 
         images.run_async(work, done)
+
+
+class PictureInfoDialog(QDialog):
+    """Picture info: its size, where it came from, show it in its folder, or replace it with another file."""
+
+    def __init__(self, win, it):
+        super().__init__(win)
+        from pathlib import Path
+        self.win, self.it = win, it
+        self.setWindowTitle("Picture info")
+        self.resize(520, 300)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 22, 24, 20)
+        lay.setSpacing(8)
+        lay.addWidget(_title(Path(it.src).name if it.src else "Picture"))
+        turned = f" · turned {it.rot * 90 + it.angle:g}°" if (it.rot or it.angle) else ""
+        flipped = " · mirrored" if it.flip else ""
+        cropped = f" · cropped to {round(it.crop[2])} × {round(it.crop[3])}" if it.crop else ""
+        lay.addWidget(_muted(f"{it.w} × {it.h} pixels{cropped}{turned}{flipped}"))
+        self.src_ok = bool(it.src) and os.path.exists(it.src)
+        where = it.src if it.src else "Pasted, dragged from a web page, or from a PDF (no file)"
+        if it.src and not self.src_ok:
+            where += "  (no longer there)"
+        src = _muted("From: " + where)
+        src.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        lay.addWidget(src)
+        lay.addWidget(_muted("RefPad keeps its own copy, so the board still works if the file moves."))
+        lay.addStretch(1)
+        row = QHBoxLayout()
+        show = _button("Show in folder")
+        show.clicked.connect(self._show)
+        replace = _button("Replace picture…")
+        replace.clicked.connect(self._replace)
+        close = _button("Close", "primary")
+        close.clicked.connect(self.accept)
+        row.addWidget(show)
+        row.addWidget(replace)
+        row.addStretch(1)
+        row.addWidget(close)
+        lay.addLayout(row)
+
+    def _show(self):
+        from refpad.ui.board_files import show_in_folder
+        show_in_folder(self.it.src if self.src_ok else str(paths.IMG / self.it.image))
+
+    def _replace(self):
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(self, "Replace with another picture", os.path.dirname(self.it.src or ""),
+                                              "Pictures (*.png *.jpg *.jpeg *.jfif *.webp *.bmp *.gif *.tif *.tiff *.tga)")
+        if not path:
+            return
+        img = images.read_image(path)
+        if img is None:
+            return self.win.state.notify("That picture can't be opened")
+        name, w, h = images.store_image(img)
+        it = self.it
+        it.scale *= max(it.cw, it.ch) / max(1, w, h)   # keeps about the same size on the board
+        it.image, it.w, it.h, it.crop, it.src = name, w, h, None, os.path.abspath(path)
+        self.win.state.edited()
+        self.win.state.notify("Picture replaced")
+        self.accept()
 
 
 class UpdateDialog(QDialog):
