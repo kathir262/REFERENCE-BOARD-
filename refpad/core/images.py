@@ -5,6 +5,7 @@ preview while an image is small on screen and only loads the large copy for imag
 even a board with hundreds of pictures stays light on memory.
 """
 import os
+import shutil
 import uuid
 from collections import OrderedDict
 
@@ -150,9 +151,29 @@ def item_picture(item, src: QImage, size=None) -> QImage:
     return apply_look(img, item.gray, item.values, item.blur, item.flip, item.rot)
 
 
-def store_image(img: QImage):
-    """Saves a picture into the board folder (worker thread). Returns (name, width, height)."""
+def _animated_gif(src: str) -> bool:
+    if not src or not src.lower().endswith(".gif"):
+        return False
+    try:
+        if os.path.getsize(src) > 40 * 1024 * 1024:
+            return False
+    except OSError:
+        return False
+    r = QImageReader(src)
+    return r.supportsAnimation() and r.imageCount() != 1
+
+
+def store_image(img: QImage, src: str = ""):
+    """Saves a picture into the board folder (worker thread). Returns (name, width, height).
+
+    An animated GIF (`src`) keeps its own file, so it can play on the board; its preview is a PNG.
+    """
     img = normalize(fit(img, MAX_SIDE))
+    if _animated_gif(src):
+        name = uuid.uuid4().hex[:16] + ".gif"
+        shutil.copyfile(src, paths.IMG / name)
+        fit(img, PREVIEW_SIDE).save(str(paths.IMG / preview_name(name)))
+        return name, img.width(), img.height()
     alpha = img.hasAlphaChannel()
     name = uuid.uuid4().hex[:16] + (".png" if alpha else ".jpg")
     if not img.save(str(paths.IMG / name), None, -1 if alpha else 92):

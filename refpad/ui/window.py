@@ -1070,6 +1070,57 @@ class MainWindow(QWidget):
             item(s, label, "draw", lambda w=w: rewidth(w))
         m.addMenu(s)
 
+    def _gif_menus(self, m, it):
+        """Play / pause, step a frame and speed for an animated GIF."""
+        pl = self.board.gif_player(it)
+        if pl is None or not pl.animated:
+            return
+        header(m, f"Animation · frame {pl.index + 1} of {len(pl.frames)}")
+        self._quick_row_items(m, (("Play" if pl.paused else "Pause", "play" if pl.paused else "pause", pl.toggle),
+                                  ("Back a frame", "prev", lambda: pl.step(-1)),
+                                  ("Next frame", "next", lambda: pl.step(1))))
+        s = menu(m)
+        s.setTitle(f"Speed ({pl.speed:g}×)")
+        s.setIcon(theme.icon("timer", theme.TEXT_2))
+        for v in (0.25, 0.5, 1.0, 1.5, 2.0):
+            a = item(s, f"{v:g}×", "timer", lambda v=v: pl.set_speed(v))
+            a.setCheckable(True)
+            a.setChecked(abs(pl.speed - v) < 1e-6)
+        m.addMenu(s)
+        header(m, "Image")
+
+    def _quick_row_items(self, m, entries):
+        for label, icon, fn in entries:
+            item(m, label, icon, fn)
+
+    def _note_menus(self, m, it):
+        from refpad.core import notes
+        from refpad.core.store import size_note
+
+        def recolour(name):
+            it.ncolor = name
+            size_note(it)
+            self.state.edited()
+        s = menu(m)
+        s.setTitle("Note colour")
+        s.setIcon(theme.icon("palette", theme.TEXT_2))
+        for name, (card, _, _, _, label) in notes.COLOURS.items():
+            a = item(s, label, "palette", lambda n=name: recolour(n))
+            a.setIcon(self._swatch(card))
+            a.setCheckable(True)
+            a.setChecked(it.ncolor == name)
+        m.addMenu(s)
+        for url in notes.links(it.note)[:5]:
+            short = url.split("//", 1)[-1]
+            item(m, "Open " + (short[:40] + "…" if len(short) > 41 else short), "open_full",
+                 lambda u=url: self._open_url(u))
+
+    @staticmethod
+    def _open_url(url: str):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl(url))
+
     def group_selected(self):
         sel = self.board.selected
         if len(sel) < 2:
@@ -1655,12 +1706,15 @@ class MainWindow(QWidget):
             if not short:
                 self._quick_row(m, ((self.a_copy, False), (self.a_delete, True)))
             item(m, "Edit note", "note", lambda: self.board.edit_note(it))
+            self._note_menus(m, it)
         else:
             header(m, "Image" if len(sel) <= 1 else f"{len(sel)} images")
             if not short:
                 self._quick_row(m, ((self.a_copy, False), (self.a_flip, False), (self.a_rotate, False),
                                     (self.a_crop, False), (self.a_bw, False), (self.a_delete, True)))
             item(m, "Rotate left", "rotate_left", lambda: self.rotate_selected(-1), shortcut="Shift+R")
+            if len(sel) == 1:
+                self._gif_menus(m, it)
             if any(i.crop for i in pics):
                 item(m, "Show the whole picture", "fit", lambda: self.board.reset_crop(pics))
         self._look_menus(m, sel, pics, with_bw=False)

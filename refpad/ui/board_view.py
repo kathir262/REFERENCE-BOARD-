@@ -15,7 +15,9 @@ from PySide6.QtGui import (QColor, QFont, QGuiApplication, QImage, QPainter, QPa
 from PySide6.QtWidgets import QPlainTextEdit, QWidget
 
 from refpad.core import images
-from refpad.core.store import NOTE_FONT, NOTE_PAD, size_note
+from refpad.core import notes
+from refpad.ui import gif
+from refpad.core.store import NOTE_FONT, NOTE_PAD, note_doc, note_text_width, size_note
 from refpad.ui import theme
 
 MIN_ZOOM, MAX_ZOOM = 0.02, 16.0
@@ -145,9 +147,10 @@ def paint_note(p: QPainter, it, r: QRectF, k: float, show_text: bool = True):
     rad = max(2.0, 8 * k)
     p.setBrush(QColor(0, 0, 0, 60))
     p.drawRoundedRect(r.translated(0, max(1.0, 3 * k)), rad, rad)
-    p.setBrush(QColor("#2A2A31"))
+    card, _, bar_colour, _, _ = notes.colours(it.ncolor)
+    p.setBrush(QColor(card))
     p.drawRoundedRect(r, rad, rad)
-    p.setBrush(theme.color(theme.ACCENT))
+    p.setBrush(theme.color(theme.ACCENT) if not it.ncolor else QColor(bar_colour))
     bar = QPainterPath()
     bar.addRoundedRect(r, rad, rad)
     clip = QPainterPath()
@@ -155,14 +158,12 @@ def paint_note(p: QPainter, it, r: QRectF, k: float, show_text: bool = True):
     p.drawPath(bar.intersected(clip))
     px = NOTE_FONT * k
     if show_text and px >= 4:
-        f = QFont("Segoe UI")
-        f.setPixelSize(max(1, round(px)))
-        p.setFont(f)
-        p.setPen(theme.color(theme.TEXT))
-        inner = r.adjusted(NOTE_PAD * k + 3 * k, NOTE_PAD * k * 0.8, -NOTE_PAD * k, -NOTE_PAD * k * 0.6)
-        p.drawText(inner, Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, it.note)
+        doc = note_doc(it)
+        p.translate(r.left() + NOTE_PAD * k + 3 * k, r.top() + NOTE_PAD * k * 0.8)
+        p.scale(k, k)
+        doc.drawContents(p, QRectF(0, 0, note_text_width(it), max(1.0, r.height() / k - NOTE_PAD * 1.4)))
     elif show_text:
-        p.setBrush(QColor(255, 255, 255, 70))
+        p.setBrush(QColor(255, 255, 255, 70) if not it.ncolor else QColor(0, 0, 0, 60))
         lh = max(1.0, r.height() / 6)
         for i in range(1, 4):
             p.drawRect(QRectF(r.left() + r.width() * 0.12, r.top() + lh * i * 1.3,
@@ -187,6 +188,8 @@ class BoardView(QWidget):
         self.pad_top = 0       # parts of the view covered by bars (used when fitting)
         self.pad_bottom = 0
         self.board_locked = False   # Lock board: dragging only moves the view
+        self._gifs = {}             # stored GIF name -> GifPlayer
+        self._gifs_seen = set()
         self.draw_tool = None       # drawing: {"kind", "color", "width" (screen px)}; None = off
         self.snap = False           # board grid with snapping
         self._drag = None
@@ -309,6 +312,31 @@ class BoardView(QWidget):
             drag.setHotSpot(QPoint(pm.width() // 2, pm.height() // 2))
         drag.exec(Qt.DropAction.CopyAction)
         self.update()
+
+    def note_hit(self, it, pos):
+        """("box", line) on a checklist box, ("link", url) on a link, or None, for a screen point on a note."""
+        if not it.is_note or it.ink or not it.note:
+            return None
+        r = self.screen_rect(it)
+        k = it.scale * self.zoom
+        x = (pos.x() - (r.left() + NOTE_PAD * k + 3 * k)) / k
+        y = (pos.y() - (r.top() + NOTE_PAD * k * 0.8)) / k
+        doc = note_doc(it)
+        if not (-6 <= x <= note_text_width(it) and 0 <= y <= doc.size().height()):
+            return None
+        lay = doc.documentLayout()
+        url = lay.anchorAt(QPointF(x, y))
+        if url:
+            return "link", url
+        at = lay.hitTest(QPointF(x, y), Qt.HitTestAccuracy.FuzzyHit)
+        if at < 0:
+            return None
+        block = doc.findBlock(at)
+        line = block.blockNumber()
+        lines = it.note.split("\n")
+        if line < len(lines) and notes.check_state(lines[line]) is not None and at - block.position() <= 1:
+            return "box", line
+        return None
 
     def with_groups(self, items):
         """The items plus everything grouped with them."""
@@ -455,8 +483,12 @@ class BoardView(QWidget):
         p = QPainter(self)
         self._paint_grid(p)
         items = self.state.items
-        if not items:
-            return
+        self._gifs_seen = set()
+        self._paint_items(p, items)
+        for name, pl in self._gifs.items():   # GIFs off screen stop ticking until they come back
+            pl.set_hidden(name not in self._gifs_seen)
+
+    def _paint_items(self, p: QPainter, items):
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         view = QRectF(self.rect()).adjusted(-4, -4, 4, 4)
         need_bake = False
@@ -499,6 +531,26 @@ class BoardView(QWidget):
     def _signature(self, it, r: QRectF):
         return (it.image, round(r.width()), round(r.height()), it.rot, it.flip, it.gray, it.crop, it.values, it.blur)
 
+    def gif_player(self, it):
+        """The player of an animated GIF picture (made on first use), or None for other pictures."""
+        if not gif.is_gif(it.image):
+            return None
+        pl = self._gifs.get(it.image)
+        if pl is None:
+            pl = self._gifs[it.image] = gif.GifPlayer(it.image)
+            pl.changed.connect(self.update)
+        return pl
+
+    def _gif_frame(self, it):
+        pl = self.gif_player(it)
+        if pl is None or not pl.animated:
+            return None
+        self._gifs_seen.add(it.image)
+        frame = pl.frame()
+        if it.gray or it.values or it.blur:
+            frame = images.apply_look(frame, it.gray, it.values, it.blur)
+        return frame
+
     def _draw_item(self, p: QPainter, it, r: QRectF) -> bool:
         """Draws one image; returns True when a sharper pre-scaled version is worth making."""
         if it.is_note:
@@ -507,6 +559,13 @@ class BoardView(QWidget):
         if self._crop and self._crop["item"] is it:
             return False   # drawn by the crop editor
         op = it.opacity
+        frame = self._gif_frame(it)
+        if frame is not None:   # an animated GIF: this frame, turned and cropped like any picture
+            if op >= 1 and not frame.hasAlphaChannel():
+                self._shadow(p, r)
+            self._draw_src(p, it, r, frame, op)
+            self._overlays(p, it, r)
+            return False
         cached = self._display.get(it.id)
         if cached and cached[0] == self._signature(it, r):
             img = cached[1]
@@ -528,6 +587,12 @@ class BoardView(QWidget):
             return False
         if op >= 1 and not src.hasAlphaChannel():
             self._shadow(p, r)
+        self._draw_src(p, it, r, src, op)
+        self._overlays(p, it, r)
+        return True
+
+    @staticmethod
+    def _draw_src(p: QPainter, it, r: QRectF, src: QImage, op: float):
         p.save()
         p.setOpacity(op)
         p.translate(r.center())
@@ -541,8 +606,6 @@ class BoardView(QWidget):
         else:
             p.drawImage(QRectF(-w / 2, -h / 2, w, h), src)
         p.restore()
-        self._overlays(p, it, r)
-        return True
 
     def _overlays(self, p: QPainter, it, r: QRectF):
         if it.grid and r.width() > 16:
@@ -857,7 +920,8 @@ class BoardView(QWidget):
         f = QFont("Segoe UI")
         f.setPixelSize(px)
         ed.setFont(f)
-        ed.setStyleSheet(f"QPlainTextEdit {{ background: #2A2A31; color: {theme.TEXT}; border: 2px solid {theme.ACCENT};"
+        card, ink, _, _, _ = notes.colours(it.ncolor)
+        ed.setStyleSheet(f"QPlainTextEdit {{ background: {card}; color: {ink}; border: 2px solid {theme.ACCENT};"
                          f" border-radius: 8px; padding: 6px; }}")
         r = self.screen_rect(it)
         w = max(240, round(r.width()))
@@ -865,7 +929,7 @@ class BoardView(QWidget):
         x = max(8, min(self.width() - w - 8, round(r.x())))
         y = max(8, min(self.height() - h - 8, round(r.y())))
         ed.setGeometry(QRect(x, y, w, h))
-        ed.setPlaceholderText("Type a note…  (Ctrl+Enter to finish)")
+        ed.setPlaceholderText("Type a note…  **bold** (Ctrl+B) · [ ] checklist (Ctrl+K) · links work · Ctrl+Enter to finish")
         ed.installEventFilter(self)
         self._editor = (ed, it, new)
         ed.show()
@@ -873,6 +937,25 @@ class BoardView(QWidget):
         if new:
             ed.selectAll()
         self.update()
+
+    @staticmethod
+    def _format_note(ed, bold: bool):
+        """Ctrl+B: **bold** around the selection; Ctrl+K: a checklist box at the start of the line (or off)."""
+        from PySide6.QtGui import QTextCursor
+        c = ed.textCursor()
+        if bold:
+            t = c.selectedText()
+            c.insertText(f"**{t}**")
+            if not t:
+                c.movePosition(QTextCursor.MoveOperation.Left, QTextCursor.MoveMode.MoveAnchor, 2)
+            ed.setTextCursor(c)
+            return
+        c.movePosition(QTextCursor.MoveOperation.StartOfBlock)
+        c.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+        line = c.selectedText()
+        st = notes.check_state(line)
+        c.insertText(line[st[1]:] if st else "[ ] " + line)
+        ed.setTextCursor(c)
 
     def finish_note(self):
         if not self._editor:
@@ -898,6 +981,14 @@ class BoardView(QWidget):
         if self._editor and obj is self._editor[0]:
             if e.type() == QEvent.Type.FocusOut:
                 QTimer.singleShot(0, self.finish_note)
+            elif e.type() == QEvent.Type.ShortcutOverride and e.modifiers() == Qt.KeyboardModifier.ControlModifier and \
+                    e.key() in (Qt.Key.Key_B, Qt.Key.Key_K):
+                e.accept()   # the note editor's own keys win over the window's (Ctrl+B = All boards)
+                return True
+            elif e.type() == QEvent.Type.KeyPress and e.modifiers() == Qt.KeyboardModifier.ControlModifier and \
+                    e.key() in (Qt.Key.Key_B, Qt.Key.Key_K):
+                self._format_note(obj, bold=e.key() == Qt.Key.Key_B)
+                return True
             elif e.type() == QEvent.Type.KeyPress and (
                     e.key() == Qt.Key.Key_Escape or
                     (e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and e.modifiers() & Qt.KeyboardModifier.ControlModifier)):
@@ -1058,6 +1149,7 @@ class BoardView(QWidget):
             self._drag = {"kind": "pan", "last": pos}
             return
         if it is not None:
+            was_selected = it in self.selected
             if additive:
                 if it in self.selected:
                     self.set_selected([i for i in self.selected if i is not it])
@@ -1065,7 +1157,7 @@ class BoardView(QWidget):
                 self.set_selected(self.selected + [it])
             elif it not in self.selected:
                 self.set_selected(self.with_groups([it]))
-            self._drag = {"kind": "move", "start": pos, "moved": False,
+            self._drag = {"kind": "move", "start": pos, "moved": False, "item": it, "was_selected": was_selected,
                           "origin": [(i, i.cx, i.cy) for i in self.selected if not i.locked]}
         else:
             if additive:   # Ctrl or Shift + drag on empty space: select everything the box touches
@@ -1185,7 +1277,15 @@ class BoardView(QWidget):
             self.unsetCursor()
             self._camera_settled()
         elif d["kind"] == "move":
-            if d["moved"]:
+            hit_note = None if d["moved"] or d.get("item") is None else self.note_hit(d["item"], e.position())
+            if hit_note and hit_note[0] == "box" and not d["item"].locked:
+                d["item"].note = notes.toggle(d["item"].note, hit_note[1])   # tick / untick
+                self.state.edited()
+            elif hit_note and hit_note[0] == "link" and d.get("was_selected"):
+                from PySide6.QtCore import QUrl
+                from PySide6.QtGui import QDesktopServices
+                QDesktopServices.openUrl(QUrl(hit_note[1]))
+            elif d["moved"]:
                 self.state.edited()
             elif not (e.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)):
                 hit = self.item_at(e.position())

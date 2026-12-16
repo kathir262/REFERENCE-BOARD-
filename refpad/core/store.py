@@ -53,6 +53,7 @@ class BoardItem:
     note: str = ""      # a text note instead of a picture
     angle: float = 0.0  # free rotation on top of the quarter turns, degrees (-180..180]
     src: str = ""       # the file the picture came from, if known (Picture info, Show in folder)
+    ncolor: str = ""    # a note's card colour (notes.COLOURS; "" = dark)
     ink: dict = None    # a drawing instead of a picture: kind, pts (around the centre, scale 1), color, width
     group: str = ""     # items with the same group move and get selected together
 
@@ -131,6 +132,8 @@ class BoardItem:
             d["angle"] = round(self.angle, 2)
         if self.src:
             d["src"] = self.src
+        if self.ncolor:
+            d["ncolor"] = self.ncolor
         if self.ink:
             d["ink"] = self.ink
         if self.group:
@@ -160,6 +163,8 @@ class BoardItem:
             it.ink = {"kind": ink["kind"], "pts": [[float(x), float(y)] for x, y in ink["pts"]][:4000],
                       "color": str(ink.get("color") or "#FACC15"), "width": max(0.5, min(80.0, float(ink.get("width", 6))))}
         it.group = str(d.get("group") or "")
+        from refpad.core.notes import COLOURS
+        it.ncolor = str(d.get("ncolor") or "") if str(d.get("ncolor") or "") in COLOURS else ""
         return it
 
 
@@ -190,17 +195,36 @@ def note_item(text: str, cx: float, cy: float) -> BoardItem:
     return it
 
 
+_DOCS = {}
+
+
+def note_text_width(it: BoardItem) -> float:
+    return max(20.0, it.w - 2 * NOTE_PAD - 3)
+
+
+def note_doc(it: BoardItem):
+    """The note's text laid out (bold, checklist, links) at scale 1, cached by text, width and colour."""
+    from PySide6.QtGui import QFont, QTextDocument
+    from refpad.core import notes
+    key = (it.note, it.w, it.ncolor)
+    doc = _DOCS.get(key)
+    if doc is None:
+        if len(_DOCS) > 300:
+            _DOCS.clear()
+        doc = QTextDocument()
+        doc.setDocumentMargin(0)
+        f = QFont("Segoe UI")
+        f.setPixelSize(round(NOTE_FONT))
+        doc.setDefaultFont(f)
+        doc.setHtml(notes.to_html(it.note, it.ncolor))
+        doc.setTextWidth(note_text_width(it))
+        _DOCS[key] = doc
+    return doc
+
+
 def size_note(it: BoardItem):
     """Sets a note's height to fit its text (width stays)."""
-    from PySide6.QtGui import QFont, QFontMetricsF
-    f = QFont("Segoe UI")
-    f.setPixelSize(round(NOTE_FONT))
-    fm = QFontMetricsF(f)
-    inner = it.w - 2 * NOTE_PAD
-    lines = 0
-    for para in (it.note or " ").split("\n"):
-        lines += max(1, math.ceil(fm.horizontalAdvance(para or " ") / max(1.0, inner * 0.97)))
-    it.h = round(lines * fm.lineSpacing() + 2 * NOTE_PAD)
+    it.h = round(note_doc(it).size().height() + 2 * NOTE_PAD)
 
 
 @dataclass(eq=False)
@@ -715,6 +739,8 @@ class State(QObject):
 
 def preview_name(name: str) -> str:
     stem, ext = os.path.splitext(name)
+    if ext.lower() == ".gif":   # an animated GIF keeps its file; its small preview is a PNG
+        ext = ".png"
     return f"{stem}_p{ext}"
 
 

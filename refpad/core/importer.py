@@ -107,7 +107,7 @@ class Importer:
                 if img is None:
                     images.post(on_bad)
                     continue
-                images.post(on_item, (images.store_image(img), src))
+                images.post(on_item, (images.store_image(img, src), src))
 
         def finished(result):
             if isinstance(result, Exception):
