@@ -48,7 +48,7 @@ object Importer {
         if (uris.isEmpty()) { onOpened(); return }
         DataManager.setStatus("Opening ${plural(uris.size, "image")}…")
         opener.execute {
-            val files = uris.mapNotNull { open(app, it) }
+            val files = uris.mapNotNull { uri -> open(app, uri)?.let { it to displayName(app, uri) } }
             main.post(onOpened)
             if (files.isEmpty()) {
                 status(null)
@@ -206,7 +206,7 @@ object Importer {
                 Log.w(TAG, "Folder listing failed", e)
                 emptyList<Uri>() to 0
             }
-            val files = uris.mapNotNull { open(app, it) }
+            val files = uris.mapNotNull { uri -> open(app, uri)?.let { it to displayName(app, uri) } }
             main.post(onOpened)
             if (files.isEmpty()) {
                 status(null)
@@ -233,9 +233,10 @@ object Importer {
 
     // ------------------------------------------------------------------ Workers
 
-    private fun decodeImages(app: Context, files: List<ParcelFileDescriptor>, target: Target, requested: Int) {
+    private fun decodeImages(app: Context, files: List<Pair<ParcelFileDescriptor, String>>, target: Target, requested: Int) {
         var added = 0
-        for ((i, pfd) in files.withIndex()) {
+        for ((i, entry) in files.withIndex()) {
+            val (pfd, name) = entry
             status("Importing image ${i + 1} of ${files.size}…")
             val tmp = Storage.tempFile()
             val bmp = try {
@@ -250,7 +251,7 @@ object Importer {
             main.post {
                 if (target == Target.BOARD) {
                     if (first) DataManager.setMode(DataManager.MODE_BOARD)
-                    DataManager.addToBoard(image)
+                    DataManager.addToBoard(image).source = name   // Picture info shows where it came from
                 } else {
                     DataManager.addPoses(listOf(Pose.Image(image)), jumpToFirst = first)
                     if (first) DataManager.setMode(DataManager.MODE_PRACTICE)
@@ -329,7 +330,36 @@ object Importer {
     // ------------------------------------------------------------------ Helpers
 
     /** The file's name without ".pdf", for showing in the recent list. */
-    private fun displayName(context: Context, uri: Uri): String {
+    /** Replace picture: [item] gets the picture at [uri], keeping its place, size and looks. */
+    fun replacePicture(context: Context, uri: Uri, item: RefBoardItem) {
+        val app = context.applicationContext
+        DataManager.setStatus("Replacing the picture…")
+        opener.execute {
+            val pfd = open(app, uri)
+            val name = displayName(app, uri)
+            if (pfd == null) {
+                status(null)
+                toast(app, "Could not open that picture")
+                return@execute
+            }
+            Storage.io.execute {
+                val tmp = Storage.tempFile()
+                val bmp = try {
+                    if (copy(pfd, tmp)) ImageLoader.decodeFile(tmp) else null
+                } finally {
+                    tmp.delete()
+                }
+                val image = bmp?.let { ImageLoader.store(it) }
+                main.post {
+                    DataManager.setStatus(null)
+                    if (image == null) toast(app, "Could not load that picture")
+                    else DataManager.replacePicture(item, image, name)
+                }
+            }
+        }
+    }
+
+    fun displayName(context: Context, uri: Uri): String {
         val name = try {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) c.getString(0) else null

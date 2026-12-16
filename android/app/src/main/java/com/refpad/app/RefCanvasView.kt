@@ -42,6 +42,31 @@ class RefCanvasView @JvmOverloads constructor(
 
     var onItemLongPressed: ((item: RefBoardItem, x: Float, y: Float) -> Unit)? = null
     var onCanvasLongPressed: ((x: Float, y: Float) -> Unit)? = null
+    /** Select-several mode finished: the pictures the box touched (and where the finger was lifted). */
+    var onBoxSelected: ((items: List<RefBoardItem>, x: Float, y: Float) -> Unit)? = null
+
+    /** Select several: the next drag draws a box instead of moving the board. */
+    var selectingBox = false
+        set(value) {
+            field = value
+            if (!value) boxSelect = null
+            invalidate()
+        }
+    /** Pictures picked with the box (drawn with an outline until the group menu closes). */
+    var multiSelection: List<RefBoardItem> = emptyList()
+        set(value) {
+            field = value
+            invalidate()
+        }
+    private var boxSelect: RectF? = null
+    private var boxStartX = 0f
+    private var boxStartY = 0f
+    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = context.getColor(R.color.accent); style = Paint.Style.STROKE }
+    private val boxFill = Paint().apply { color = Color.argb(40, 250, 204, 21); style = Paint.Style.FILL }
+
+    // Two fingers on a selected picture turn it (snapping to 15° steps near them).
+    private var turnFingers0 = Float.NaN
+    private var turnAngle0 = 0f
     var onTouchStarted: (() -> Unit)? = null
     var onSelectionChanged: (() -> Unit)? = null
     /** A note was double-tapped (edit it). */
@@ -140,7 +165,7 @@ class RefCanvasView @JvmOverloads constructor(
 
     // ---------------------------------------------------------------- Touch state
 
-    private enum class Drag { NONE, PENDING_ITEM, ITEM, RESIZE, PAN, PINCH, CROP, PICK }
+    private enum class Drag { NONE, PENDING_ITEM, ITEM, RESIZE, PAN, PINCH, CROP, PICK, BOX }
 
     private var drag = Drag.NONE
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
@@ -467,6 +492,10 @@ class RefCanvasView @JvmOverloads constructor(
     private var cropTapOutside = false
 
     fun startCrop(item: RefBoardItem) {
+        if (item.angle != 0f) {
+            DataManager.toast("Straighten the picture first (long-press → Straight), then crop it")
+            return
+        }
         if (item.isNote || item.image == null) return
         setPicking(false)
         finishCrop()
@@ -707,15 +736,33 @@ class RefCanvasView @JvmOverloads constructor(
             if (!RectF.intersects(itemRect, visibleRect)) continue // off screen: skip
             val img = item.image
             if (img != null && !img.bitmap.hasAlpha() && item.opacity >= 1f) {
-                canvas.drawRect(itemRect.left + shadow, itemRect.top + shadow, itemRect.right + shadow, itemRect.bottom + shadow, shadowPaint)
+                if (item.angle != 0f) {   // the shadow turns with the picture
+                    item.frameInto(itemRect)
+                    canvas.save()
+                    canvas.rotate(item.angle, item.centerX, item.centerY)
+                    canvas.drawRect(itemRect.left + shadow, itemRect.top + shadow, itemRect.right + shadow, itemRect.bottom + shadow, shadowPaint)
+                    canvas.restore()
+                } else {
+                    canvas.drawRect(itemRect.left + shadow, itemRect.top + shadow, itemRect.right + shadow, itemRect.bottom + shadow, shadowPaint)
+                }
             }
             item.draw(canvas, drawRect, boardScale)
         }
         if (cropping != null) {
             drawCropping(canvas, cropping)
         } else {
+            for (other in multiSelection) {
+                other.frameInto(itemRect)
+                selectPaint.strokeWidth = 2.5f * density / boardScale
+                canvas.save()
+                if (other.angle != 0f) canvas.rotate(other.angle, other.centerX, other.centerY)
+                canvas.drawRect(itemRect, selectPaint)
+                canvas.restore()
+            }
             selectedItem?.let { sel ->
-                sel.boundsInto(itemRect)
+                sel.frameInto(itemRect)
+                canvas.save()
+                if (sel.angle != 0f) canvas.rotate(sel.angle, sel.centerX, sel.centerY)
                 selectPaint.strokeWidth = 2.5f * density / boardScale
                 canvas.drawRect(itemRect, selectPaint)
                 if (!sel.locked) {
@@ -724,6 +771,12 @@ class RefCanvasView @JvmOverloads constructor(
                     canvas.drawCircle(itemRect.right, itemRect.bottom, r, handleFill)
                     canvas.drawCircle(itemRect.right, itemRect.bottom, r, handleRing)
                 }
+                canvas.restore()
+            }
+            boxSelect?.let { b ->
+                boxPaint.strokeWidth = 2f * density / boardScale
+                canvas.drawRect(b, boxFill)
+                canvas.drawRect(b, boxPaint)
             }
         }
         canvas.restore()
@@ -866,7 +919,7 @@ class RefCanvasView @JvmOverloads constructor(
                     cropTapOutside = false
                 }
             }
-            MotionEvent.ACTION_MOVE -> if (e.pointerCount == 1) move(e.x, e.y)
+            MotionEvent.ACTION_MOVE -> if (e.pointerCount == 1) move(e.x, e.y) else turnPinched(e)
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val up = e.actionMasked == MotionEvent.ACTION_UP
                 if (drag == Drag.PICK) {
@@ -878,6 +931,12 @@ class RefCanvasView @JvmOverloads constructor(
                     pickShown = false
                     invalidate()
                 }
+                if (drag == Drag.BOX) {
+                    val picked = multiSelection
+                    selectingBox = false
+                    onBoxSelected?.invoke(picked, e.x, e.y)
+                }
+                turnFingers0 = Float.NaN
                 if (up && cropItem != null && cropTapOutside && hypot(e.x - downX, e.y - downY) < touchSlop) finishCrop()
                 if (peeking) {
                     peeking = false
@@ -890,7 +949,34 @@ class RefCanvasView @JvmOverloads constructor(
         return true
     }
 
+    /** Two fingers on the selected picture: it turns as the fingers turn (snapping near 15° steps). */
+    private fun turnPinched(e: MotionEvent) {
+        val item = pinchItem ?: return
+        if (e.pointerCount < 2 || boardLocked) return
+        val a = Math.toDegrees(Math.atan2((e.getY(1) - e.getY(0)).toDouble(), (e.getX(1) - e.getX(0)).toDouble())).toFloat()
+        if (turnFingers0.isNaN()) {
+            turnFingers0 = a
+            turnAngle0 = item.angle
+            return
+        }
+        var target = turnAngle0 + (a - turnFingers0)
+        val snap = Math.round(target / 15f) * 15f
+        if (abs(target - snap) < 4f) target = snap
+        item.angle = 0f
+        item.turnBy(target)
+        boardDirty = true
+        DataManager.itemsMoved()
+    }
+
     private fun beginBoardTouch(x: Float, y: Float) {
+        if (multiSelection.isNotEmpty() && !selectingBox) multiSelection = emptyList()
+        if (selectingBox) {
+            drag = Drag.BOX
+            boxStartX = toBoardX(x)
+            boxStartY = toBoardY(y)
+            boxSelect = RectF(boxStartX, boxStartY, boxStartX, boxStartY)
+            return
+        }
         if (picking) {
             drag = Drag.PICK
             pick(x, y)
@@ -933,6 +1019,14 @@ class RefCanvasView @JvmOverloads constructor(
 
     private fun move(x: Float, y: Float) {
         when (drag) {
+            Drag.BOX -> boxSelect?.let { b ->
+                val bx = toBoardX(x)
+                val by = toBoardY(y)
+                b.set(minOf(boxStartX, bx), minOf(boxStartY, by), maxOf(boxStartX, bx), maxOf(boxStartY, by))
+                val r = RectF()
+                multiSelection = DataManager.items.filter { it.boundsInto(r); RectF.intersects(r, b) }
+                invalidate()
+            }
             Drag.PICK -> pick(x, y)
             Drag.CROP -> cropItem?.let { moveCrop(it, x, y) }
             Drag.PENDING_ITEM -> if (hypot(x - downX, y - downY) > touchSlop) {
@@ -985,9 +1079,18 @@ class RefCanvasView @JvmOverloads constructor(
     }
 
     private fun isOnResizeHandle(item: RefBoardItem, x: Float, y: Float): Boolean {
-        item.boundsInto(itemRect)
-        val hx = boardOffX + itemRect.right * boardScale
-        val hy = boardOffY + itemRect.bottom * boardScale
+        item.frameInto(itemRect)
+        var cx = itemRect.right
+        var cy = itemRect.bottom
+        if (item.angle != 0f) {   // the corner, turned with the picture
+            val a = Math.toRadians(item.angle.toDouble())
+            val dx = cx - item.centerX
+            val dy = cy - item.centerY
+            cx = item.centerX + (dx * Math.cos(a) - dy * Math.sin(a)).toFloat()
+            cy = item.centerY + (dx * Math.sin(a) + dy * Math.cos(a)).toFloat()
+        }
+        val hx = boardOffX + cx * boardScale
+        val hy = boardOffY + cy * boardScale
         return hypot(x - hx, y - hy) <= HANDLE_TOUCH_DP * density
     }
 

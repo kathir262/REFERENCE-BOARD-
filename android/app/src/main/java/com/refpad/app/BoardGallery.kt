@@ -55,12 +55,13 @@ class BoardGallery(
     /** The board RefPad already asked a name for (asked once, when you first leave it unnamed). */
     private var askedNameFor = ""
 
-    fun show() {
+    /** [askName]: false when RefPad starts on the gallery (you didn't leave the board, the app just opened). */
+    fun show(askName: Boolean = true) {
         if (view != null) return refresh()
         DataManager.saveNow()
         DataManager.saveThumbnail()
         // Leaving a board that has pictures but no name yet: ask for one (Cancel keeps "Untitled board").
-        val askName = DataManager.restored && DataManager.boardName.isEmpty() && DataManager.items.isNotEmpty() &&
+        val wantName = askName && DataManager.restored && DataManager.boardName.isEmpty() && DataManager.items.isNotEmpty() &&
             askedNameFor != DataManager.boardId
         val (top, bottom) = insets()
         val v = FrameLayout(ctx).apply {
@@ -127,7 +128,7 @@ class BoardGallery(
         DataManager.addListener(listener)
         onShowingChanged?.invoke(true)
         v.post { refresh() }
-        if (askName) {
+        if (wantName) {
             askedNameFor = DataManager.boardId
             host.askText("Name this board", "e.g. One Piece references", "") { text ->
                 if (text.isNotBlank()) {

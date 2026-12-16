@@ -31,6 +31,7 @@ class FloatingOverlayService : Service(), BoardController.Host {
 
     companion object {
         const val ACTION_STOP = "com.refpad.app.STOP_FLOATING"
+        const val ACTION_TOUCH = "com.refpad.app.TOUCH_FLOATING"
         private const val NOTIFICATION_ID = 1001
         private const val CHANNEL_ID = "refpad_floating"
         private const val PREFS = "floating_window"
@@ -67,6 +68,9 @@ class FloatingOverlayService : Service(), BoardController.Host {
     private lateinit var resizeHandle: View
     private lateinit var bubble: View
     private var minimized = false
+    /** Touch-through: touches and the pen go to the app below (the notification turns it off again). */
+    private var touchThrough = false
+    private var alphaBeforeTouchThrough = 1f
     private var expandedW = 0
     private var expandedH = 0
 
@@ -102,6 +106,10 @@ class FloatingOverlayService : Service(), BoardController.Host {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_TOUCH) {
+            setTouchThrough(false)
             return START_NOT_STICKY
         }
         startInForeground()
@@ -263,6 +271,27 @@ class FloatingOverlayService : Service(), BoardController.Host {
         updateLayout()
     }
 
+    /**
+     * Touch-through on: the window ignores touches, so the pen draws in the app below. Android only lets
+     * touches through a window from another app when it is at most 80% opaque, so it fades a little.
+     * The notification's "Touch RefPad again" turns it off.
+     */
+    private fun setTouchThrough(on: Boolean) {
+        if (on == touchThrough) return
+        touchThrough = on
+        if (on) {
+            alphaBeforeTouchThrough = params.alpha
+            params.alpha = minOf(params.alpha, 0.8f)
+            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+            params.alpha = alphaBeforeTouchThrough
+            params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        }
+        updateLayout()
+        startInForeground() // the notification gets (or loses) its "Touch RefPad again" button
+        toast(if (on) "Touch-through on: draw through RefPad · turn it off from the notification" else "RefPad can be touched again")
+    }
+
     private fun cycleOpacity() {
         val i = OPACITY_STEPS.indexOfFirst { abs(it - params.alpha) < 0.01f }
         params.alpha = OPACITY_STEPS[(i + 1) % OPACITY_STEPS.size]
@@ -345,6 +374,7 @@ class FloatingOverlayService : Service(), BoardController.Host {
     }
 
     override fun extraMenuItems(): List<MenuCard.Item> = listOf(
+        MenuCard.Item("Touch-through (draw through the window)", R.drawable.ic_opacity) { setTouchThrough(true) },
         MenuCard.Item("Window opacity  ${(params.alpha * 100).roundToInt()}%", R.drawable.ic_opacity) { cycleOpacity() },
         MenuCard.Item("Open full screen", R.drawable.ic_open_full) { openFullApp() },
         MenuCard.Item("Close floating window", R.drawable.ic_close) { stopSelf() }
@@ -382,11 +412,17 @@ class FloatingOverlayService : Service(), BoardController.Host {
         @Suppress("DEPRECATION")
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL_ID) else Notification.Builder(this)
         val notification = builder
-            .setContentTitle("RefPad is floating")
-            .setContentText("Tap to open the full board")
+            .setContentTitle(if (touchThrough) "RefPad is floating · touch-through" else "RefPad is floating")
+            .setContentText(if (touchThrough) "Touches go to the app below" else "Tap to open the full board")
             .setSmallIcon(R.drawable.ic_stat_refpad)
             .setContentIntent(open)
             .setOngoing(true)
+            .also {
+                if (touchThrough) {
+                    val touch = PendingIntent.getService(this, 2, Intent(this, FloatingOverlayService::class.java).setAction(ACTION_TOUCH), flags)
+                    it.addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_opacity), "Touch RefPad again", touch).build())
+                }
+            }
             .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_close), "Close", stop).build())
             .build()
         if (Build.VERSION.SDK_INT >= 34) {

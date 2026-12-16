@@ -219,6 +219,8 @@ object BoardFiles {
             if (it.grid > 0) j.put("grid", it.grid)
             if (it.values > 0) j.put("values", it.values)
             if (it.blur) j.put("blur", true)
+            if (it.angle != 0f) j.put("angle", Math.round(it.angle * 100) / 100.0)
+            if (it.source.isNotEmpty()) j.put("src", it.source)
             items.put(j)
         }
         val json = JSONObject().put("app", "RefPad").put("format", FORMAT).put("view", JSONObject.NULL).put("items", items)
@@ -496,6 +498,8 @@ object BoardFiles {
         item.grid = j.optInt("grid", 0).coerceIn(0, 12)
         item.values = j.optInt("values", 0).takeIf { it in 2..5 } ?: 0
         item.blur = j.optBoolean("blur", false)
+        if (!item.isNote) item.angle = j.optDouble("angle", 0.0).toFloat()
+        item.source = j.optString("src", "").let { s -> s.substringAfterLast('\\').substringAfterLast('/') }
     }
 
     private fun toast(context: Context, text: String) =

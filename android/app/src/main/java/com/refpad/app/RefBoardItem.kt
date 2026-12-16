@@ -70,6 +70,11 @@ class RefBoardItem(
 
     val isNote: Boolean get() = image == null
 
+    /** Free turn on top of the quarter turns, in degrees (-180..180]: two fingers on a selected picture. */
+    var angle: Float = 0f
+    /** Name of the file the picture came from, if known (Picture info). */
+    var source: String = ""
+
     /** Size of the part that shows, before scaling and rotation (picture pixels, or note units). */
     val srcW: Float get() = image?.let { crop?.width() ?: it.width.toFloat() } ?: noteW
     val srcH: Float get() = image?.let { crop?.height() ?: it.height.toFloat() } ?: noteH
@@ -86,25 +91,64 @@ class RefBoardItem(
     fun snapshot(): RefBoardItem = RefBoardItem(
         image, x, y, scale, rotation, flipped, grayscale, crop?.let { RectF(it) }, opacity, locked, grid, values, blur,
         note, noteW, noteH, id
-    ).also { it.layout = layout; it.layoutKey = layoutKey }
+    ).also { it.layout = layout; it.layoutKey = layoutKey; it.angle = angle; it.source = source }
 
     /** A new item that looks the same (for copy and paste). */
     fun duplicate(): RefBoardItem = RefBoardItem(
         image, x, y, scale, rotation, flipped, grayscale, crop?.let { RectF(it) }, opacity, false, grid, values, blur,
         note, noteW, noteH
-    )
+    ).also { it.angle = angle; it.source = source }
 
-    /** Writes the on-board bounds (after rotation) into [out] without allocating. */
+    /** Writes the on-board bounds (after rotation, around the free turn too) into [out] without allocating. */
     fun boundsInto(out: RectF) {
-        val hw = effectiveWidth / 2f
-        val hh = effectiveHeight / 2f
+        var hw = effectiveWidth / 2f
+        var hh = effectiveHeight / 2f
+        if (angle != 0f) {
+            val a = Math.toRadians(angle.toDouble())
+            val c = abs(Math.cos(a)).toFloat()
+            val s = abs(Math.sin(a)).toFloat()
+            val w2 = hw * c + hh * s
+            hh = hw * s + hh * c
+            hw = w2
+        }
         val cx = centerX
         val cy = centerY
         out.set(cx - hw, cy - hh, cx + hw, cy + hh)
     }
 
-    fun hitTest(px: Float, py: Float): Boolean =
-        abs(px - centerX) <= effectiveWidth / 2f && abs(py - centerY) <= effectiveHeight / 2f
+    /** The picture's own rectangle before the free turn (quarter turns included), centred on the item. */
+    fun frameInto(out: RectF) {
+        val hw = effectiveWidth / 2f
+        val hh = effectiveHeight / 2f
+        out.set(centerX - hw, centerY - hh, centerX + hw, centerY + hh)
+    }
+
+    fun hitTest(px: Float, py: Float): Boolean {
+        var dx = px - centerX
+        var dy = py - centerY
+        if (angle != 0f) {   // undo the free turn
+            val a = Math.toRadians(-angle.toDouble())
+            val c = Math.cos(a).toFloat()
+            val s = Math.sin(a).toFloat()
+            val rx = dx * c - dy * s
+            dy = dx * s + dy * c
+            dx = rx
+        }
+        return abs(dx) <= effectiveWidth / 2f && abs(dy) <= effectiveHeight / 2f
+    }
+
+    fun turnBy(degrees: Float) {
+        var a = (angle + degrees) % 360f
+        if (a > 180f) a -= 360f
+        if (a <= -180f) a += 360f
+        angle = a
+    }
+
+    /** Upside down as you see it: mirrored and turned so the top is at the bottom. */
+    fun flipUpsideDown() {
+        flipped = !flipped
+        rotation = ((180 - rotation) % 360 + 360) % 360
+    }
 
     /** Moves the item so its rotated bounds start at (left, top). */
     fun moveBoundsTo(left: Float, top: Float) {
@@ -130,6 +174,7 @@ class RefBoardItem(
         flipped = false
         grayscale = false
         rotation = 0
+        angle = 0f
         values = 0
         blur = false
         opacity = 1f
@@ -276,10 +321,10 @@ class RefBoardItem(
         }
         val cx = centerX
         val cy = centerY
-        val needsTransform = rotation != 0 || flipped
+        val needsTransform = rotation != 0 || flipped || angle != 0f
         if (needsTransform) {
             canvas.save()
-            if (rotation != 0) canvas.rotate(rotation.toFloat(), cx, cy)
+            if (rotation != 0 || angle != 0f) canvas.rotate(rotation + angle, cx, cy)
             if (flipped) canvas.scale(-1f, 1f, cx, cy)
         }
         scratch.set(x, y, x + width, y + height)

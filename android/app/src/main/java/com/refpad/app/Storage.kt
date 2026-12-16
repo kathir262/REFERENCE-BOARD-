@@ -142,6 +142,8 @@ object Storage {
             if (it.grid > 0) j.put("gd", it.grid)
             if (it.values > 0) j.put("vs", it.values)
             if (it.blur) j.put("bl", true)
+            if (it.angle != 0f) j.put("an", it.angle.toDouble())
+            if (it.source.isNotEmpty()) j.put("src", it.source)
             itemsJson.put(j)
         }
         return itemsJson
@@ -262,7 +264,10 @@ object Storage {
                 note = if (isNote) j.optString("n") else "",
                 noteW = j.optDouble("nw", RefBoardItem.NOTE_WIDTH.toDouble()).toFloat().coerceAtLeast(40f),
                 noteH = j.optDouble("nh", 100.0).toFloat().coerceAtLeast(20f)
-            ))
+            ).also { item ->
+                if (!isNote) item.angle = j.optDouble("an", 0.0).toFloat()
+                item.source = j.optString("src", "")
+            })
         }
         return items
     }

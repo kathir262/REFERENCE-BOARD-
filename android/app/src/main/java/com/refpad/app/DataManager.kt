@@ -257,6 +257,23 @@ object DataManager {
     /** Call while an item is being dragged/resized: redraws everywhere without writing to disk. */
     fun itemsMoved() = each { it.onBoardChanged() }
 
+    /** Replace picture: a new picture in [old]'s place, about as big, with the same turn and looks. */
+    fun replacePicture(old: RefBoardItem, image: RefImage, name: String) {
+        val i = items.indexOfFirst { it.id == old.id }
+        if (i < 0) return
+        val long = maxOf(old.width, old.height)
+        val n = RefBoardItem(image, rotation = old.rotation, flipped = old.flipped, grayscale = old.grayscale,
+            opacity = old.opacity, locked = old.locked, grid = old.grid, values = old.values, blur = old.blur)
+        n.scale = (long / maxOf(image.width, image.height).coerceAtLeast(1)).coerceIn(RefBoardItem.MIN_SCALE, RefBoardItem.MAX_SCALE)
+        n.x = old.centerX - n.width / 2f
+        n.y = old.centerY - n.height / 2f
+        n.angle = old.angle
+        n.source = name
+        items[i] = n
+        boardChanged()
+        toast("Picture replaced")
+    }
+
     /**
      * Call after any finished change to the board: it becomes an undo step, then redraws and saves.
      * Changes with the same [merge] key less than 2 seconds apart are one undo step.

@@ -28,6 +28,8 @@ class MainActivity : Activity(), BoardController.Host {
         private const val REQ_OPEN_BOARD = 5
         private const val REQ_CREATE_BOARD = 6
         private const val REQ_EXPORT = 8
+        private const val REQ_SAVE_FOLDER = 9
+        private const val REQ_REPLACE = 10
     }
 
     private lateinit var controller: BoardController
@@ -79,7 +81,7 @@ class MainActivity : Activity(), BoardController.Host {
         // Like a drawing app: RefPad opens on the gallery of boards (not when it was opened to import something).
         val incoming = intent?.action in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE, Intent.ACTION_VIEW)
         if (savedInstanceState == null && !incoming && Modes.isOn(this, DataManager.MODE_BOARD)) {
-            DataManager.whenRestored { if (!isFinishing) gallery.show() } // after the board is back, so it is listed
+            DataManager.whenRestored { if (!isFinishing) gallery.show(askName = false) } // after the board is back, so it is listed
         }
         // The board and the PDF reader paint the whole screen themselves; skipping the window
         // background saves one full-screen fill on every frame.
@@ -253,6 +255,20 @@ class MainActivity : Activity(), BoardController.Host {
 
     override val canPickFolder = true
 
+    private var onSaveFolder: ((Uri) -> Unit)? = null
+    private var onReplacement: ((Uri) -> Unit)? = null
+
+    override fun pickSaveFolder(onPicked: (Uri) -> Unit) {
+        onSaveFolder = onPicked
+        if (!Pickers.launch(this, Pickers.folder(), null, REQ_SAVE_FOLDER)) onSaveFolder = null
+    }
+
+    override fun pickReplacement(onPicked: (Uri) -> Unit) {
+        onReplacement = onPicked
+        val single = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
+        if (!Pickers.launch(this, single, null, REQ_REPLACE)) onReplacement = null
+    }
+
     override fun pickFolder(target: Importer.Target) {
         pendingTarget = target
         Pickers.launch(this, Pickers.folder(), null, REQ_FOLDER)
@@ -301,6 +317,7 @@ class MainActivity : Activity(), BoardController.Host {
 
     override val canFloat = true
     override val hasGallery: Boolean get() = Modes.isOn(this, DataManager.MODE_BOARD)
+    override val canPickFiles = true
     override fun showGallery() = gallery.show()
 
     override fun toolbarCollapsedChanged(collapsed: Boolean) {
@@ -332,6 +349,8 @@ class MainActivity : Activity(), BoardController.Host {
         if (requestCode == REQ_CREATE_BOARD && resultCode != RESULT_OK) BoardFiles.afterSaveAs = null
         if (resultCode != RESULT_OK) return
         when (requestCode) {
+            REQ_SAVE_FOLDER -> data?.data?.let { uri -> onSaveFolder?.invoke(uri) }.also { onSaveFolder = null }
+            REQ_REPLACE -> data?.data?.let { uri -> onReplacement?.invoke(uri) }.also { onReplacement = null }
             REQ_OPEN_BOARD -> data?.data?.let {
                 gallery.hide() // the opened file becomes a board in the gallery and shows now
                 controller.openBoard(it)

@@ -55,6 +55,10 @@ class BoardController(
         /** Full screen only: the gallery of all boards. */
         val hasGallery: Boolean get() = false
         fun showGallery() {}
+        /** Full screen only: a folder to save pictures into, and a picture to replace one with. */
+        val canPickFiles: Boolean get() = false
+        fun pickSaveFolder(onPicked: (Uri) -> Unit) {}
+        fun pickReplacement(onPicked: (Uri) -> Unit) {}
     }
 
     val canvas: RefCanvasView = root.findViewById(R.id.ref_canvas)
@@ -556,6 +560,7 @@ class BoardController(
         canvas.onTouchStarted = { if (menu.isShowing) menu.dismiss() }
         canvas.onSelectionChanged = { updateSelectionTools() }
         canvas.onItemLongPressed = { item, x, y -> if (item.isNote) showNoteMenu(item, x, y) else showItemMenu(item, x, y) }
+        canvas.onBoxSelected = { items, x, y -> showGroupMenu(items, x, y) }
         canvas.onNoteDoubleTapped = { editNote(it) }
         canvas.onToolChanged = { updateSelectionTools() }
         canvas.onColorPicked = { colorPicked(it) }
@@ -1145,8 +1150,16 @@ class BoardController(
                 Item("Delete", R.drawable.ic_delete, danger = true) { deleteItem(item) }
             ), columns = 6)
         }
-        rows += Item("Rotate left", R.drawable.ic_rotate_left) { editItem(item) { it.rotateCCW() } }
+        // Turning: two fingers on the selected picture turn it too.
+        rows += MenuCard.Grid(listOfNotNull(
+            Item("Left 90°", R.drawable.ic_rotate_left) { editItem(item) { it.rotateCCW() } },
+            Item("Left 15°", R.drawable.ic_rotate_left) { editItem(item) { it.turnBy(-15f) } },
+            Item("Right 15°", R.drawable.ic_rotate) { editItem(item) { it.turnBy(15f) } },
+            Item("Flip ↕", R.drawable.ic_flip) { editItem(item) { it.flipUpsideDown() } },
+            if (item.angle != 0f) Item("Straight", R.drawable.ic_reset) { editItem(item) { it.angle = 0f } } else null
+        ), columns = 5)
         if (item.crop != null) rows += Item("Show the whole picture", R.drawable.ic_fit) { editItem(item) { it.applyCrop(null) } }
+        rows += Item("Picture info", R.drawable.ic_info) { showPictureInfo(item, x, y) }
         rows += Item(if (item.values > 0) "Value steps (${item.values})…" else "Value steps…", R.drawable.ic_values) {
             val opts = listOf(0, 2, 3, 4, 5)
             choose(x, y, "Value steps", opts.map { (if (it == 0) "Off" else "$it greys") to (it == item.values) }, R.drawable.ic_values) { i ->
@@ -1166,6 +1179,101 @@ class BoardController(
         rows += Item("Send to practice", R.drawable.ic_timer) { sendToPractice(item) }
         rows += Item("Zoom to this picture", R.drawable.ic_zoom) { canvas.fitItem(item) }
         rows += Item("Reset size, rotation and looks", R.drawable.ic_reset) { editItem(item) { it.resetTransforms() } }
+        menu.show(x, y, rows)
+    }
+
+    /** The tools for several pictures (picked with Select several, or the whole board). */
+    private fun showGroupMenu(items: List<RefBoardItem>, x: Float, y: Float, whole: Boolean = false) {
+        if (items.isEmpty()) return host.toast("No pictures in the box")
+        canvas.multiSelection = if (whole) emptyList() else items
+        fun act(f: () -> Unit) = { f(); DataManager.boardChanged(); canvas.multiSelection = emptyList() }
+        val aspect = canvas.width.toFloat() / canvas.height.coerceAtLeast(1)
+        val pics = items.filter { !it.isNote }
+        val rows = ArrayList<Row>()
+        rows += Header(if (whole) "Whole board" else "${items.size} picked")
+        rows += MenuCard.Grid(listOf(
+            Item("In rows", R.drawable.ic_arrange, action = act { BoardLayout.arrange(items, aspect, "rows") }),
+            Item("Packed", R.drawable.ic_arrange, action = act { BoardLayout.arrange(items, aspect, "packed") }),
+            Item("By name", R.drawable.ic_arrange, action = act { BoardLayout.arrange(items, aspect, "name") }),
+            Item("Random", R.drawable.ic_arrange, action = act { BoardLayout.arrange(items, aspect, "random") })
+        ), columns = 4)
+        rows += MenuCard.Grid(listOf(
+            Item("Same height", R.drawable.ic_fit, action = act { BoardLayout.sameSize(items, "height") }),
+            Item("Same width", R.drawable.ic_fit, action = act { BoardLayout.sameSize(items, "width") }),
+            Item("Same size", R.drawable.ic_fit, action = act { BoardLayout.sameSize(items, "size") })
+        ), columns = 3)
+        rows += MenuCard.Grid(listOf(
+            Item("Left", R.drawable.ic_arrange, action = act { BoardLayout.align(items, "left") }),
+            Item("Right", R.drawable.ic_arrange, action = act { BoardLayout.align(items, "right") }),
+            Item("Top", R.drawable.ic_arrange, action = act { BoardLayout.align(items, "top") }),
+            Item("Bottom", R.drawable.ic_arrange, action = act { BoardLayout.align(items, "bottom") }),
+            Item("Column", R.drawable.ic_arrange, action = act { BoardLayout.align(items, "hcenter") }),
+            Item("Row", R.drawable.ic_arrange, action = act { BoardLayout.align(items, "vcenter") }),
+            Item("Spread →", R.drawable.ic_arrange, action = act { BoardLayout.spread(items, "x") }),
+            Item("Spread ↓", R.drawable.ic_arrange, action = act { BoardLayout.spread(items, "y") })
+        ), columns = 4)
+        if (host.canPickFiles && pics.isNotEmpty()) {
+            rows += Item("Save ${if (pics.size == 1) "this picture" else "${pics.size} pictures"} to a folder…", R.drawable.ic_export) {
+                canvas.multiSelection = emptyList()
+                host.pickSaveFolder { uri -> savePictures(uri, pics) }
+            }
+        }
+        if (!whole) {
+            rows += Item("Delete ${items.size}", R.drawable.ic_delete, danger = true, confirm = "Tap again to delete them") {
+                canvas.multiSelection = emptyList()
+                DataManager.items.removeAll(items.toSet())
+                DataManager.boardChanged()
+                showUndo("Deleted ${items.size}")
+            }
+        }
+        menu.show(x, y, rows)
+    }
+
+    /** Copies pictures (as RefPad keeps them) into a folder the user picked. */
+    private fun savePictures(tree: Uri, pics: List<RefBoardItem>) {
+        val ctx = root.context.applicationContext
+        val list = pics.mapNotNull { it.image?.let { img -> img.fileName to it.source } }
+        Storage.io.execute {
+            var saved = 0
+            try {
+                val parent = android.provider.DocumentsContract.buildDocumentUriUsingTree(
+                    tree, android.provider.DocumentsContract.getTreeDocumentId(tree))
+                for ((n, entry) in list.withIndex()) {
+                    val (file, src) = entry
+                    val f = java.io.File(Storage.imgDir, file)
+                    if (!f.exists()) continue
+                    val ext = file.substringAfterLast('.', "jpg")
+                    val mime = if (ext.equals("png", true)) "image/png" else "image/jpeg"
+                    val stem = src.substringBeforeLast('.').ifEmpty { "${DataManager.boardTitle} ${n + 1}" }
+                    val doc = android.provider.DocumentsContract.createDocument(ctx.contentResolver, parent, mime, "$stem.$ext") ?: continue
+                    ctx.contentResolver.openOutputStream(doc)?.use { out -> f.inputStream().use { it.copyTo(out) } }
+                    saved++
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("RefPad", "Saving pictures failed", e)
+            }
+            main.post { host.toast(if (saved > 0) "Saved $saved picture${if (saved == 1) "" else "s"}" else "Couldn't save the pictures there") }
+        }
+    }
+
+    /** Size, turn and where the picture came from; Replace picture keeps its place and looks. */
+    private fun showPictureInfo(item: RefBoardItem, x: Float, y: Float) {
+        val img = item.image ?: return
+        val rows = ArrayList<Row>()
+        rows += Header(item.source.ifEmpty { "Picture" })
+        val parts = ArrayList<String>()
+        parts += "${img.width} × ${img.height} pixels"
+        item.crop?.let { parts += "cropped to ${it.width().toInt()} × ${it.height().toInt()}" }
+        val turn = item.rotation + item.angle
+        if (turn != 0f) parts += "turned ${if (turn % 1f == 0f) turn.toInt() else turn}°"
+        rows += Item(parts.joinToString(" · "), R.drawable.ic_info, enabled = false) {}
+        rows += Item(if (item.source.isEmpty()) "Pasted, shared, or from a PDF" else "From ${item.source}", R.drawable.ic_image, enabled = false) {}
+        if (host.canPickFiles) {
+            rows += Item("Replace picture…", R.drawable.ic_image) {
+                host.pickReplacement { uri -> Importer.replacePicture(root.context, uri, item) }
+            }
+            rows += Item("Save to a folder…", R.drawable.ic_export) { host.pickSaveFolder { uri -> savePictures(uri, listOf(item)) } }
+        }
         menu.show(x, y, rows)
     }
 
@@ -1203,6 +1311,13 @@ class BoardController(
             rows += Item("Rename, copy, files…", R.drawable.ic_history) { main.post { menu.show(x, y, boardFileRows()) } }
         }
         rows += Header("Board")
+        rows += Item("Select several…", R.drawable.ic_arrange, enabled = hasItems) {
+            canvas.selectingBox = true
+            host.toast("Drag a box around the pictures")
+        }
+        rows += Item("Arrange & align…", R.drawable.ic_arrange, enabled = DataManager.items.size >= 2) {
+            main.post { showGroupMenu(DataManager.items.toList(), x, y, whole = true) }
+        }
         rows += Item("Add a note", R.drawable.ic_note) { addNote(pasteAt) }
         rows += Item("Paste", R.drawable.ic_paste, enabled = DataManager.clipboard != null || !compact) {
             paste(pasteAt?.first, pasteAt?.second)
