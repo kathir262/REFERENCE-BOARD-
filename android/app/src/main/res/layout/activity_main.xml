@@ -424,6 +424,12 @@
                     android:text="@string/note" />
 
                 <TextView
+                    android:id="@+id/btn_draw"
+                    style="@style/Tool"
+                    android:drawableTop="@drawable/ic_draw"
+                    android:text="@string/draw" />
+
+                <TextView
                     android:id="@+id/btn_picker"
                     style="@style/Tool"
                     android:drawableTop="@drawable/ic_picker"

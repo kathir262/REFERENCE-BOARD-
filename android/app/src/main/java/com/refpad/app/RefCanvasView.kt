@@ -165,7 +165,42 @@ class RefCanvasView @JvmOverloads constructor(
 
     // ---------------------------------------------------------------- Touch state
 
-    private enum class Drag { NONE, PENDING_ITEM, ITEM, RESIZE, PAN, PINCH, CROP, PICK, BOX }
+    private enum class Drag { NONE, PENDING_ITEM, ITEM, RESIZE, PAN, PINCH, CROP, PICK, BOX, INK }
+
+    /** Drawing on the board: [kind] from [Ink.KINDS], [widthDp] the line thickness on screen. */
+    data class InkTool(val kind: String, val color: Int, val widthDp: Float)
+
+    /** While set, one finger draws (two fingers still zoom and move the board). */
+    var drawTool: InkTool? = null
+        set(value) {
+            field = value
+            if (value != null) {
+                if (cropItem != null) finishCrop()
+                if (picking) setPicking(false)
+                select(null)
+                multiSelection = emptyList()
+            }
+            inkPts.clear()
+            invalidate()
+        }
+    /** A finished stroke or shape, ready to add to the board. */
+    var onInkDrawn: ((RefBoardItem) -> Unit)? = null
+    private val inkPts = ArrayList<Float>()
+    private val inkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+    }
+    private val inkPath = android.graphics.Path()
+
+    /** Board grid with snapping: lines every [SNAP] board units; moved pictures line up on them. */
+    var snap = false
+        set(value) {
+            field = value
+            invalidate()
+        }
+    private val snapPaint = Paint().apply { strokeWidth = 1f }
+    /** The other members of the selected item's group (moved and outlined with it). */
+    private var groupMates: List<RefBoardItem> = emptyList()
+    private var groupStart = FloatArray(0)
 
     private var drag = Drag.NONE
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
@@ -253,7 +288,7 @@ class RefCanvasView @JvmOverloads constructor(
 
         override fun onLongPress(e: MotionEvent) {
             if (drag == Drag.PINCH || drag == Drag.ITEM || drag == Drag.RESIZE || drag == Drag.CROP || drag == Drag.PICK ||
-                scaleDetector.isInProgress || cropItem != null || picking
+                scaleDetector.isInProgress || cropItem != null || picking || drawTool != null || drag == Drag.INK
             ) return
             if (mode == DataManager.MODE_PRACTICE && PracticeTimer.covered) return // holding = peeking
             drag = Drag.NONE
@@ -271,14 +306,14 @@ class RefCanvasView @JvmOverloads constructor(
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
             if (mode == DataManager.MODE_BOARD) {
-                if (picking) return true
+                if (picking || drawTool != null) return true
                 if (cropItem != null) {
                     finishCrop()
                     return true
                 }
                 val hit = hitTest(e.x, e.y)
                 when {
-                    hit != null && hit.isNote -> onNoteDoubleTapped?.invoke(hit)
+                    hit != null && hit.isNote && !hit.isInk -> onNoteDoubleTapped?.invoke(hit)
                     hit != null -> fitItem(hit)
                     else -> fitAll()
                 }
@@ -401,8 +436,23 @@ class RefCanvasView @JvmOverloads constructor(
 
     // ---------------------------------------------------------------- Public actions
 
+    /** Screen pixels per board unit. */
+    fun zoomLevel() = boardScale
+
+    /** [items] plus everything grouped with them. */
+    fun withGroups(items: List<RefBoardItem>): List<RefBoardItem> {
+        val groups = items.mapNotNull { it.group.ifEmpty { null } }.toSet()
+        if (groups.isEmpty()) return items
+        return items + DataManager.items.filter { it.group in groups && items.none { i -> i === it } }
+    }
+
     fun select(item: RefBoardItem?) {
-        if (selectedItem === item) return
+        val g = item?.group.orEmpty()
+        groupMates = if (g.isEmpty()) emptyList() else DataManager.items.filter { it.group == g && it !== item }
+        if (selectedItem === item) {
+            invalidate()
+            return
+        }
         selectedItem = item
         onSelectionChanged?.invoke()
         invalidate()
@@ -720,9 +770,18 @@ class RefCanvasView @JvmOverloads constructor(
         gridMatrix.postTranslate(boardOffX % spacing, boardOffY % spacing)
         gridShader.setLocalMatrix(gridMatrix)
         canvas.drawPaint(gridPaint)
+        if (snap) {
+            var step = SNAP * boardScale
+            while (step < 14f * density) step *= 2f
+            snapPaint.color = if (DataManager.background == DataManager.BG_LIGHT) Color.argb(60, 0, 0, 0) else Color.argb(40, 255, 255, 255)
+            var gx = ((boardOffX % step) + step) % step
+            while (gx < width) { canvas.drawLine(gx, 0f, gx, height.toFloat(), snapPaint); gx += step }
+            var gy = ((boardOffY % step) + step) % step
+            while (gy < height) { canvas.drawLine(0f, gy, width.toFloat(), gy, snapPaint); gy += step }
+        }
 
         val items = DataManager.items
-        if (items.isEmpty()) return
+        if (items.isEmpty() && inkPts.isEmpty()) return
 
         canvas.save()
         canvas.translate(boardOffX, boardOffY)
@@ -751,7 +810,7 @@ class RefCanvasView @JvmOverloads constructor(
         if (cropping != null) {
             drawCropping(canvas, cropping)
         } else {
-            for (other in multiSelection) {
+            for (other in multiSelection + groupMates) {
                 other.frameInto(itemRect)
                 selectPaint.strokeWidth = 2.5f * density / boardScale
                 canvas.save()
@@ -777,6 +836,14 @@ class RefCanvasView @JvmOverloads constructor(
                 boxPaint.strokeWidth = 2f * density / boardScale
                 canvas.drawRect(b, boxFill)
                 canvas.drawRect(b, boxPaint)
+            }
+            val tool = drawTool
+            if (tool != null && inkPts.size >= 2) {
+                inkPaint.color = tool.color
+                inkPaint.strokeWidth = tool.widthDp * density / boardScale
+                val pts = inkPts.toFloatArray()
+                Ink(tool.kind, pts, tool.color, 1f).pathInto(inkPath, 0f, 0f, 1f)
+                canvas.drawPath(inkPath, inkPaint)
             }
         }
         canvas.restore()
@@ -906,6 +973,10 @@ class RefCanvasView @JvmOverloads constructor(
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 if (drag == Drag.ITEM || drag == Drag.RESIZE) commitBoard()
+                if (drag == Drag.INK) {   // a second finger: zoom / move instead of drawing
+                    inkPts.clear()
+                    invalidate()
+                }
                 drag = Drag.PINCH
                 pickShown = false
             }
@@ -929,6 +1000,11 @@ class RefCanvasView @JvmOverloads constructor(
                         onColorPicked?.invoke(c)
                     }
                     pickShown = false
+                    invalidate()
+                }
+                if (drag == Drag.INK) {
+                    if (up) finishInk()
+                    inkPts.clear()
                     invalidate()
                 }
                 if (drag == Drag.BOX) {
@@ -982,6 +1058,12 @@ class RefCanvasView @JvmOverloads constructor(
             pick(x, y)
             return
         }
+        if (drawTool != null) {
+            drag = Drag.INK
+            inkPts.clear()
+            inkPts.add(toBoardX(x)); inkPts.add(toBoardY(y))
+            return
+        }
         cropItem?.let {
             beginCropTouch(it, x, y)
             return
@@ -1007,10 +1089,12 @@ class RefCanvasView @JvmOverloads constructor(
                 drag = Drag.PAN
                 return
             }
+            for (m in groupMates) DataManager.bringToFront(m)   // the whole group comes forward together
             DataManager.bringToFront(hit)
             drag = Drag.PENDING_ITEM
             itemStartX = hit.x
             itemStartY = hit.y
+            groupStart = FloatArray(groupMates.size * 2) { i -> if (i % 2 == 0) groupMates[i / 2].x else groupMates[i / 2].y }
         } else {
             select(null)
             drag = Drag.PAN
@@ -1024,7 +1108,7 @@ class RefCanvasView @JvmOverloads constructor(
                 val by = toBoardY(y)
                 b.set(minOf(boxStartX, bx), minOf(boxStartY, by), maxOf(boxStartX, bx), maxOf(boxStartY, by))
                 val r = RectF()
-                multiSelection = DataManager.items.filter { it.boundsInto(r); RectF.intersects(r, b) }
+                multiSelection = withGroups(DataManager.items.filter { it.boundsInto(r); RectF.intersects(r, b) })
                 invalidate()
             }
             Drag.PICK -> pick(x, y)
@@ -1034,9 +1118,31 @@ class RefCanvasView @JvmOverloads constructor(
                 move(x, y)
                 return
             }
+            Drag.INK -> {
+                val bx = toBoardX(x)
+                val by = toBoardY(y)
+                if (drawTool?.kind == "pen") {
+                    val n = inkPts.size
+                    if (n < 2 || hypot(bx - inkPts[n - 2], by - inkPts[n - 1]) * boardScale >= 2f * density) {
+                        inkPts.add(bx); inkPts.add(by)
+                    }
+                } else {
+                    while (inkPts.size > 2) inkPts.removeAt(inkPts.size - 1)
+                    inkPts.add(bx); inkPts.add(by)
+                }
+                invalidate()
+            }
             Drag.ITEM -> selectedItem?.let {
-                it.x = itemStartX + (x - downX) / boardScale
-                it.y = itemStartY + (y - downY) / boardScale
+                val dx = (x - downX) / boardScale
+                val dy = (y - downY) / boardScale
+                it.x = itemStartX + dx
+                it.y = itemStartY + dy
+                val mates = groupMates
+                if (groupStart.size == mates.size * 2) mates.forEachIndexed { i, m ->
+                    m.x = groupStart[2 * i] + dx
+                    m.y = groupStart[2 * i + 1] + dy
+                }
+                if (snap) snapToGrid(listOf(it) + mates)
                 boardDirty = true
                 DataManager.itemsMoved()
             }
@@ -1061,6 +1167,37 @@ class RefCanvasView @JvmOverloads constructor(
         }
         lastX = x
         lastY = y
+    }
+
+    /** Moves [items] together so the top-left corner of all of them lands on the snapping grid. */
+    private fun snapToGrid(items: List<RefBoardItem>) {
+        val r = RectF()
+        var left = Float.MAX_VALUE
+        var top = Float.MAX_VALUE
+        for (i in items) {
+            i.boundsInto(r)
+            left = minOf(left, r.left)
+            top = minOf(top, r.top)
+        }
+        val dx = Math.round(left / SNAP) * SNAP - left
+        val dy = Math.round(top / SNAP) * SNAP - top
+        for (i in items) {
+            i.x += dx
+            i.y += dy
+        }
+    }
+
+    /** The stroke or shape just drawn becomes a board item (a tap without moving draws nothing). */
+    private fun finishInk() {
+        val tool = drawTool ?: return
+        if (inkPts.size < 4) return
+        var extent = 0f
+        for (i in 0 until inkPts.size / 2) {
+            extent = maxOf(extent, abs(inkPts[2 * i] - inkPts[0]) + abs(inkPts[2 * i + 1] - inkPts[1]))
+        }
+        if (extent * boardScale < 4f * density) return
+        val item = Ink.item(tool.kind, inkPts.toFloatArray(), tool.color, tool.widthDp * density / boardScale)
+        onInkDrawn?.invoke(item)
     }
 
     private fun commitBoard() {
@@ -1106,6 +1243,8 @@ class RefCanvasView @JvmOverloads constructor(
     private fun contentCenterY() = paddingTop + (height - paddingTop - paddingBottom) / 2f
 
     companion object {
+        /** One square of the snapping grid, in board units (the same as RefPad for Windows). */
+        const val SNAP = 50f
         private const val SLIDE_MS = 240f
         private const val MIN_ZOOM = 0.03f
         private const val MAX_ZOOM = 12f

@@ -32,6 +32,8 @@ class MenuCard(private val host: FrameLayout, private val compact: Boolean) {
         val confirm: String? = null,
         /** Drawn in the accent colour (for example "Settings · update available"). */
         val highlight: Boolean = false,
+        /** Colours the icon (colour swatches); null = the usual grey. */
+        val tint: Int? = null,
         val action: () -> Unit
     ) : Row()
 
@@ -150,7 +152,8 @@ class MenuCard(private val host: FrameLayout, private val compact: Boolean) {
                     textSize = 10.5f
                     gravity = Gravity.CENTER
                     maxLines = 1
-                    setTextColor(ctx.getColor(if (row.danger) R.color.danger else R.color.text_primary))
+                    setTextColor(ctx.getColor(if (row.danger) R.color.danger else if (row.highlight) R.color.accent else R.color.text_primary))
+                    if (row.highlight) typeface = Typeface.DEFAULT_BOLD
                     setPadding(dp(2), dp(8), dp(2), dp(6))
                     compoundDrawablePadding = dp(4)
                     background = ctx.getDrawable(R.drawable.bg_menu_item)
@@ -158,7 +161,8 @@ class MenuCard(private val host: FrameLayout, private val compact: Boolean) {
                         icon.setBounds(0, 0, dp(22), dp(22))
                         setCompoundDrawablesRelative(null, icon, null, null)
                     }
-                    compoundDrawableTintList = ColorStateList.valueOf(ctx.getColor(if (row.danger) R.color.danger else R.color.text_secondary))
+                    compoundDrawableTintList = ColorStateList.valueOf(row.tint ?: ctx.getColor(
+                        if (row.danger) R.color.danger else if (row.highlight) R.color.accent else R.color.text_secondary))
                     isEnabled = row.enabled
                     alpha = if (row.enabled) 1f else 0.38f
                     setOnClickListener {

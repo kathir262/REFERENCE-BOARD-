@@ -74,6 +74,11 @@ class RefBoardItem(
     var angle: Float = 0f
     /** Name of the file the picture came from, if known (Picture info). */
     var source: String = ""
+    /** A drawing (pen line or shape) instead of a note; such an item has no picture and no text. */
+    var ink: Ink? = null
+    /** Items with the same group are selected and moved together ("" = none). */
+    var group: String = ""
+    val isInk: Boolean get() = ink != null
 
     /** Size of the part that shows, before scaling and rotation (picture pixels, or note units). */
     val srcW: Float get() = image?.let { crop?.width() ?: it.width.toFloat() } ?: noteW
@@ -91,13 +96,13 @@ class RefBoardItem(
     fun snapshot(): RefBoardItem = RefBoardItem(
         image, x, y, scale, rotation, flipped, grayscale, crop?.let { RectF(it) }, opacity, locked, grid, values, blur,
         note, noteW, noteH, id
-    ).also { it.layout = layout; it.layoutKey = layoutKey; it.angle = angle; it.source = source }
+    ).also { it.layout = layout; it.layoutKey = layoutKey; it.angle = angle; it.source = source; it.ink = ink; it.group = group }
 
     /** A new item that looks the same (for copy and paste). */
     fun duplicate(): RefBoardItem = RefBoardItem(
         image, x, y, scale, rotation, flipped, grayscale, crop?.let { RectF(it) }, opacity, false, grid, values, blur,
         note, noteW, noteH
-    ).also { it.angle = angle; it.source = source }
+    ).also { it.angle = angle; it.source = source; it.ink = ink }
 
     /** Writes the on-board bounds (after rotation, around the free turn too) into [out] without allocating. */
     fun boundsInto(out: RectF) {
@@ -263,11 +268,20 @@ class RefBoardItem(
 
     /** Sets a note's height to fit its text (its width stays). */
     fun sizeNote() {
-        if (!isNote) return
+        if (!isNote || ink != null) return
         noteH = ceil(noteLayout().height + NOTE_PAD * 1.4f).coerceAtLeast(NOTE_FONT + NOTE_PAD * 1.4f)
     }
 
+    private fun drawInk(canvas: Canvas, ink: Ink, p: ItemPaints) {
+        p.ink.color = ink.color
+        p.ink.alpha = (opacity * 255).roundToInt()
+        p.ink.strokeWidth = ink.width * scale
+        ink.pathInto(p.inkPath, centerX, centerY, scale)
+        canvas.drawPath(p.inkPath, p.ink)
+    }
+
     private fun drawNote(canvas: Canvas, boardScale: Float, p: ItemPaints) {
+        ink?.let { return drawInk(canvas, it, p) }
         val a = (opacity * 255).roundToInt()
         val k = scale // board units per note unit
         val r = p.rect
@@ -392,4 +406,10 @@ class ItemPaints {
     val gridLight = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(150, 255, 255, 255); style = Paint.Style.STROKE }
     val src = Rect()
     val rect = RectF()
+    val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    val inkPath = android.graphics.Path()
 }

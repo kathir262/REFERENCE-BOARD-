@@ -144,6 +144,8 @@ object Storage {
             if (it.blur) j.put("bl", true)
             if (it.angle != 0f) j.put("an", it.angle.toDouble())
             if (it.source.isNotEmpty()) j.put("src", it.source)
+            it.ink?.let { ink -> j.put("ink", ink.toJson()) }
+            if (it.group.isNotEmpty()) j.put("gp", it.group)
             itemsJson.put(j)
         }
         return itemsJson
@@ -262,11 +264,13 @@ object Storage {
                 values = j.optInt("vs", 0).takeIf { it in 2..5 } ?: 0,
                 blur = j.optBoolean("bl", false),
                 note = if (isNote) j.optString("n") else "",
-                noteW = j.optDouble("nw", RefBoardItem.NOTE_WIDTH.toDouble()).toFloat().coerceAtLeast(40f),
-                noteH = j.optDouble("nh", 100.0).toFloat().coerceAtLeast(20f)
+                noteW = j.optDouble("nw", RefBoardItem.NOTE_WIDTH.toDouble()).toFloat().coerceAtLeast(if (j.has("ink")) 1f else 40f),
+                noteH = j.optDouble("nh", 100.0).toFloat().coerceAtLeast(if (j.has("ink")) 1f else 20f)
             ).also { item ->
                 if (!isNote) item.angle = j.optDouble("an", 0.0).toFloat()
                 item.source = j.optString("src", "")
+                if (isNote) item.ink = Ink.fromJson(j.optJSONObject("ink"))
+                item.group = j.optString("gp", "")
             })
         }
         return items

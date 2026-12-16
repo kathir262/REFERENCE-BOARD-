@@ -203,6 +203,7 @@ object BoardFiles {
                 files.add(img.fileName)
             } else {
                 j.put("w", Math.round(it.noteW)).put("h", Math.round(it.noteH)).put("note", it.note)
+                it.ink?.let { ink -> j.put("ink", ink.toJson()) }
             }
             j.put("cx", it.centerX.toDouble())
                 .put("cy", it.centerY.toDouble())
@@ -221,6 +222,7 @@ object BoardFiles {
             if (it.blur) j.put("blur", true)
             if (it.angle != 0f) j.put("angle", Math.round(it.angle * 100) / 100.0)
             if (it.source.isNotEmpty()) j.put("src", it.source)
+            if (it.group.isNotEmpty()) j.put("group", it.group)
             items.put(j)
         }
         val json = JSONObject().put("app", "RefPad").put("format", FORMAT).put("view", JSONObject.NULL).put("items", items)
@@ -389,7 +391,7 @@ object BoardFiles {
                 for (i in 0 until itemsJson.length()) {
                     val j = itemsJson.optJSONObject(i) ?: continue
                     val arc = j.optString("img")
-                    if (arc.isEmpty() && j.has("note")) {
+                    if (arc.isEmpty() && (j.has("note") || j.has("ink"))) {
                         items.add(noteItem(j))
                         continue
                     }
@@ -482,9 +484,10 @@ object BoardFiles {
             image = null,
             scale = j.optDouble("s", 1.0).toFloat().coerceIn(RefBoardItem.MIN_SCALE, RefBoardItem.MAX_SCALE),
             note = j.optString("note"),
-            noteW = j.optDouble("w", RefBoardItem.NOTE_WIDTH.toDouble()).toFloat().coerceAtLeast(40f),
-            noteH = j.optDouble("h", 100.0).toFloat().coerceAtLeast(20f)
+            noteW = j.optDouble("w", RefBoardItem.NOTE_WIDTH.toDouble()).toFloat().coerceAtLeast(if (j.has("ink")) 1f else 40f),
+            noteH = j.optDouble("h", 100.0).toFloat().coerceAtLeast(if (j.has("ink")) 1f else 20f)
         )
+        item.ink = Ink.fromJson(j.optJSONObject("ink"))
         looks(item, j)
         item.sizeNote()
         item.x = j.optDouble("cx", 0.0).toFloat() - item.width / 2f
@@ -499,6 +502,7 @@ object BoardFiles {
         item.values = j.optInt("values", 0).takeIf { it in 2..5 } ?: 0
         item.blur = j.optBoolean("blur", false)
         if (!item.isNote) item.angle = j.optDouble("angle", 0.0).toFloat()
+        item.group = j.optString("group", "")
         item.source = j.optString("src", "").let { s -> s.substringAfterLast('\\').substringAfterLast('/') }
     }
 

@@ -96,6 +96,9 @@ class BoardController(
     private val btnBoardRedo: View = root.findViewById(R.id.btn_b_redo)
     private val btnCrop: View = root.findViewById(R.id.btn_crop)
     private val btnPicker: View = root.findViewById(R.id.btn_picker)
+    private val btnDraw: View? = root.findViewById(R.id.btn_draw)
+    /** The last drawing choices (tool, colour, thickness); kept while RefPad runs. */
+    private var inkTool = RefCanvasView.InkTool("pen", android.graphics.Color.parseColor("#FACC15"), 5f)
     private val btnLockBoard: View? = root.findViewById(R.id.btn_lock_board)
     private val btnClass: View = root.findViewById(R.id.btn_class)
     private val btnMemory: View = root.findViewById(R.id.btn_memory)
@@ -155,7 +158,7 @@ class BoardController(
         R.id.btn_choose_all to R.drawable.ic_arrange, R.id.btn_choose_none to R.drawable.ic_reset,
         R.id.btn_choose_pages to R.drawable.ic_pdf,
         R.id.btn_b_undo to R.drawable.ic_undo, R.id.btn_b_redo to R.drawable.ic_redo,
-        R.id.btn_crop to R.drawable.ic_crop, R.id.btn_note to R.drawable.ic_note,
+        R.id.btn_crop to R.drawable.ic_crop, R.id.btn_note to R.drawable.ic_note, R.id.btn_draw to R.drawable.ic_draw,
         R.id.btn_picker to R.drawable.ic_picker, R.id.btn_class to R.drawable.ic_class,
         R.id.btn_lock_board to R.drawable.ic_lock,
         R.id.btn_memory to R.drawable.ic_memory,
@@ -177,6 +180,7 @@ class BoardController(
     init {
         canvas.boardLocked = prefs.getBoolean("board_locked", false)
         btnLockBoard?.isSelected = canvas.boardLocked
+        canvas.snap = prefs.getBoolean("snap_grid", false)
     }
     var toolbarCollapsed = false
         private set
@@ -375,7 +379,7 @@ class BoardController(
         // Least important first: these are the first to move into "More" when space runs out.
         toolbars += AdaptiveToolbar(
             boardTools as android.widget.HorizontalScrollView, root.findViewById(R.id.btn_board_more),
-            views(R.id.btn_arrange, R.id.btn_b_redo, R.id.btn_copy, R.id.btn_paste, R.id.btn_note, R.id.btn_picker,
+            views(R.id.btn_arrange, R.id.btn_b_redo, R.id.btn_copy, R.id.btn_paste, R.id.btn_note, R.id.btn_picker, R.id.btn_draw,
                 R.id.btn_fit, R.id.btn_rotate, R.id.btn_bw, R.id.btn_crop, R.id.btn_flip, R.id.btn_b_undo, R.id.btn_delete,
                 R.id.btn_lock_board),
             ::toolbarWidth, ::showOverflow, { toolbarSide != SIDE_BOTTOM }
@@ -522,6 +526,7 @@ class BoardController(
         click(R.id.btn_b_redo) { redo() }
         click(R.id.btn_crop) { toggleCrop() }
         click(R.id.btn_note) { addNote(null) }
+        click(R.id.btn_draw) { showDrawMenu() }
         click(R.id.btn_picker) { togglePicker() }
         click(R.id.btn_lock_board) { toggleBoardLock() }
         btnUndo.setOnClickListener {
@@ -559,9 +564,19 @@ class BoardController(
     private fun wireCanvas() {
         canvas.onTouchStarted = { if (menu.isShowing) menu.dismiss() }
         canvas.onSelectionChanged = { updateSelectionTools() }
-        canvas.onItemLongPressed = { item, x, y -> if (item.isNote) showNoteMenu(item, x, y) else showItemMenu(item, x, y) }
+        canvas.onItemLongPressed = { item, x, y ->
+            when {
+                item.isInk -> showInkMenu(item, x, y)
+                item.isNote -> showNoteMenu(item, x, y)
+                else -> showItemMenu(item, x, y)
+            }
+        }
         canvas.onBoxSelected = { items, x, y -> showGroupMenu(items, x, y) }
         canvas.onNoteDoubleTapped = { editNote(it) }
+        canvas.onInkDrawn = { item ->
+            DataManager.items.add(item)
+            DataManager.boardChanged()   // every stroke is its own undo step
+        }
         canvas.onToolChanged = { updateSelectionTools() }
         canvas.onColorPicked = { colorPicked(it) }
         canvas.onCanvasLongPressed = { x, y ->
@@ -701,6 +716,7 @@ class BoardController(
         btnPicker.isEnabled = hasItems || canvas.picking
         btnPicker.isSelected = canvas.picking
         btnLockBoard?.isSelected = canvas.boardLocked
+        btnDraw?.isSelected = canvas.drawTool != null
     }
 
     /** Lock board: drag and pinch only move and zoom the board, so pictures can't be moved by accident. */
@@ -865,7 +881,7 @@ class BoardController(
         val item = canvas.selectedItem ?: return host.toast("Tap a picture first")
         DataManager.clipboard = item.duplicate()
         updateSelectionTools()
-        host.toast(if (item.isNote) "Note copied" else "Picture copied")
+        host.toast(if (item.isInk) "Drawing copied" else if (item.isNote) "Note copied" else "Picture copied")
     }
 
     /** Pastes our own copied picture or note, or falls back to a picture on the system clipboard. */
@@ -883,7 +899,7 @@ class BoardController(
     private fun deleteItem(item: RefBoardItem) {
         if (canvas.cropItem === item) canvas.finishCrop()
         DataManager.removeItem(item)
-        showUndo(if (item.isNote) "Note deleted" else "Picture deleted")
+        showUndo(if (item.isInk) "Drawing deleted" else if (item.isNote) "Note deleted" else "Picture deleted")
     }
 
     /** Shows a message with UNDO for a few seconds. */
@@ -1160,6 +1176,7 @@ class BoardController(
         ), columns = 5)
         if (item.crop != null) rows += Item("Show the whole picture", R.drawable.ic_fit) { editItem(item) { it.applyCrop(null) } }
         rows += Item("Picture info", R.drawable.ic_info) { showPictureInfo(item, x, y) }
+        if (item.group.isNotEmpty()) rows += Item("Ungroup", R.drawable.ic_group) { ungroup(item) }
         rows += Item(if (item.values > 0) "Value steps (${item.values})…" else "Value steps…", R.drawable.ic_values) {
             val opts = listOf(0, 2, 3, 4, 5)
             choose(x, y, "Value steps", opts.map { (if (it == 0) "Off" else "$it greys") to (it == item.values) }, R.drawable.ic_values) { i ->
@@ -1216,6 +1233,24 @@ class BoardController(
             rows += Item("Save ${if (pics.size == 1) "this picture" else "${pics.size} pictures"} to a folder…", R.drawable.ic_export) {
                 canvas.multiSelection = emptyList()
                 host.pickSaveFolder { uri -> savePictures(uri, pics) }
+            }
+        }
+        if (!whole && items.size >= 2) {
+            rows += Item("Group (move and select together)", R.drawable.ic_group) {
+                canvas.multiSelection = emptyList()
+                val gid = "%08x".format(kotlin.random.Random.nextInt())
+                for (i in items) i.group = gid
+                DataManager.boardChanged()
+                host.toast("Grouped ${items.size} · long-press one to ungroup")
+            }
+        }
+        if (!whole && items.any { it.group.isNotEmpty() }) {
+            rows += Item("Ungroup", R.drawable.ic_group) {
+                canvas.multiSelection = emptyList()
+                for (i in items) i.group = ""
+                canvas.select(canvas.selectedItem)
+                DataManager.boardChanged()
+                host.toast("Ungrouped")
             }
         }
         if (!whole) {
@@ -1285,11 +1320,88 @@ class BoardController(
                 Item("Opacity (${Math.round(item.opacity * 100)}%)…", R.drawable.ic_opacity) { chooseOpacity(item, x, y) },
                 Item(if (item.locked) "Unlock" else "Lock in place", R.drawable.ic_lock) { editItem(item) { it.locked = !it.locked } },
                 Item("Zoom to this note", R.drawable.ic_zoom) { canvas.fitItem(item) }
+            ) + (if (item.group.isNotEmpty()) listOf(Item("Ungroup", R.drawable.ic_group) { ungroup(item) }) else emptyList()
             ) + (if (toolbarCollapsed) listOf(
                 Item("Copy", R.drawable.ic_copy) { copySelected() },
                 Item("Delete", R.drawable.ic_delete, danger = true) { deleteItem(item) }
             ) else emptyList())
         )
+    }
+
+    // ---------------------------------------------------------------- Drawing, groups, snapping
+
+    /** The Draw button: pick a tool (drawing starts), a colour and a thickness; tap Draw → Stop to finish. */
+    private fun showDrawMenu() {
+        val drawing = canvas.drawTool != null
+        val (x, y) = btnDraw?.let { anchorBelow(it) } ?: (canvas.width / 2f to canvas.height / 2f)
+        val rows = ArrayList<Row>()
+        rows += Header(if (drawing) "Drawing · one finger draws, two move the board" else "Draw on the board")
+        if (drawing) rows += Item("Stop drawing", R.drawable.ic_close, highlight = true) { stopDrawing() }
+        rows += MenuCard.Grid(Ink.TOOLS.map { (label, kind) ->
+            Item(label, R.drawable.ic_draw, highlight = drawing && inkTool.kind == kind) { startDrawing(inkTool.copy(kind = kind)) }
+        }, columns = 5)
+        rows += MenuCard.Grid(Ink.COLOURS.map { (label, hex) ->
+            val c = android.graphics.Color.parseColor(hex)
+            Item(label, R.drawable.ic_dot, highlight = inkTool.color == c, tint = c) { startDrawing(inkTool.copy(color = c)) }
+        }, columns = 6)
+        rows += MenuCard.Grid(Ink.WIDTHS.map { (label, w) ->
+            Item(label, R.drawable.ic_draw, highlight = inkTool.widthDp == w) { startDrawing(inkTool.copy(widthDp = w)) }
+        }, columns = 3)
+        menu.show(x, y, rows)
+    }
+
+    private fun startDrawing(tool: RefCanvasView.InkTool) {
+        val was = canvas.drawTool
+        inkTool = tool
+        if (DataManager.mode != DataManager.MODE_BOARD) DataManager.setMode(DataManager.MODE_BOARD)
+        canvas.drawTool = tool
+        updateSelectionTools()
+        if (was == null || was.kind != tool.kind) {
+            val what = Ink.TOOLS.first { it.second == tool.kind }.first
+            host.toast("$what: draw with one finger · two fingers move the board · Draw → Stop to finish")
+        }
+    }
+
+    private fun stopDrawing() {
+        canvas.drawTool = null
+        updateSelectionTools()
+    }
+
+    private fun showInkMenu(item: RefBoardItem, x: Float, y: Float) {
+        val ink = item.ink ?: return
+        val rows = ArrayList<Row>()
+        rows += Header("Drawing")
+        rows += MenuCard.Grid(Ink.COLOURS.map { (label, hex) ->
+            val c = android.graphics.Color.parseColor(hex)
+            Item(label, R.drawable.ic_dot, highlight = ink.color == c, tint = c) {
+                editItem(item) { it.ink = it.ink?.withColor(c) }
+            }
+        }, columns = 6)
+        rows += MenuCard.Grid(Ink.WIDTHS.map { (label, w) ->
+            val units = w * root.resources.displayMetrics.density / canvas.zoomLevel() / item.scale
+            Item(label, R.drawable.ic_draw) { editItem(item) { it.ink = it.ink?.withWidth(units) } }
+        }, columns = 3)
+        rows += Item("Opacity (${Math.round(item.opacity * 100)}%)…", R.drawable.ic_opacity) { chooseOpacity(item, x, y) }
+        rows += Item(if (item.locked) "Unlock" else "Lock in place", R.drawable.ic_lock) { editItem(item) { it.locked = !it.locked } }
+        if (item.group.isNotEmpty()) rows += Item("Ungroup", R.drawable.ic_group) { ungroup(item) }
+        rows += Item("Copy", R.drawable.ic_copy) { copySelected() }
+        rows += Item("Delete", R.drawable.ic_delete, danger = true) { deleteItem(item) }
+        menu.show(x, y, rows)
+    }
+
+    private fun ungroup(item: RefBoardItem) {
+        val g = item.group
+        if (g.isEmpty()) return
+        for (i in DataManager.items) if (i.group == g) i.group = ""
+        canvas.select(canvas.selectedItem)
+        DataManager.boardChanged()
+        host.toast("Ungrouped")
+    }
+
+    private fun toggleSnap() {
+        canvas.snap = !canvas.snap
+        prefs.edit().putBoolean("snap_grid", canvas.snap).apply()
+        host.toast(if (canvas.snap) "Snap to grid on: moved pictures line up on the grid" else "Snap to grid off")
     }
 
     private fun chooseOpacity(item: RefBoardItem, x: Float, y: Float) {
@@ -1318,6 +1430,8 @@ class BoardController(
         rows += Item("Arrange & align…", R.drawable.ic_arrange, enabled = DataManager.items.size >= 2) {
             main.post { showGroupMenu(DataManager.items.toList(), x, y, whole = true) }
         }
+        rows += Item(if (canvas.snap) "Snap to grid  ✓" else "Snap to grid", R.drawable.ic_grid, highlight = canvas.snap) { toggleSnap() }
+        rows += Item("Draw…", R.drawable.ic_draw) { main.post { showDrawMenu() } }
         rows += Item("Add a note", R.drawable.ic_note) { addNote(pasteAt) }
         rows += Item("Paste", R.drawable.ic_paste, enabled = DataManager.clipboard != null || !compact) {
             paste(pasteAt?.first, pasteAt?.second)
