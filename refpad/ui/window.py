@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout, 
                                QVBoxLayout, QWidget, QWidgetAction)
 
 from refpad import __version__, paths
-from refpad.core import images, updater
+from refpad.core import images, updater, winapps
 from refpad.core import boards
 from refpad.core.importer import split_paths
 from refpad.core.store import BOARD, INTERVALS, PDF, PRACTICE
@@ -31,7 +31,7 @@ from refpad.ui.board_view import BoardView
 from refpad.ui.pdf_pages import PdfPagesDialog
 from refpad.ui.pdf_panel import PdfPagesPanel, SearchBar
 from refpad.ui.pin_window import PinWindow
-from refpad.ui.dialogs import AboutDialog, SettingsDialog, UpdateDialog
+from refpad.ui.dialogs import AboutDialog, SettingsDialog, ShortcutsDialog, UpdateDialog
 from refpad.ui.pdf_view import PdfView
 from refpad.ui.practice_view import PracticeView
 from refpad.ui.widgets import (AdaptiveToolbar, EmptyState, Hud, IconButton, Segments, StatusChip, ToolButton, header,
@@ -97,6 +97,12 @@ class MainWindow(QWidget):
         self.setMinimumSize(340, 300)
         self.files = BoardFiles(self, state)
         self._build_actions()
+        self.shortcut_defaults = {n: [k.toString() for k in a.shortcuts()] for n, a in self.named_actions()}
+        self.apply_shortcuts()
+        self._top_state = None   # keep on top of one app: is RefPad on top right now
+        self._top_timer = QTimer(self, interval=400, timeout=self._check_top_app)
+        if settings["top_app"]:
+            QTimer.singleShot(1500, lambda: self.set_top_app(settings["top_app"], quiet=True))
         self._build_ui()
         self.gallery = BoardGallery(self)
         self._connect()
@@ -156,6 +162,7 @@ class MainWindow(QWidget):
         self.a_snap = A("Snap to grid", "grid", self.toggle_snap, "Ctrl+'", checkable=True)
         self.a_snap.setChecked(bool(settings["snap_grid"]))
         self._ink = {"kind": "pen", "color": "#FACC15", "width": 5.0}
+        self.a_shortcuts = A("Keyboard shortcuts…", "settings", lambda: ShortcutsDialog(self).exec())
         self.a_turn = A("Turn 15° right", "rotate", lambda: self.turn_selected(15), "]")
         self.a_turn_left = A("Turn 15° left", "rotate_left", lambda: self.turn_selected(-15), "[")
         self.a_straighten = A("Straighten", "reset", self.straighten_selected)
@@ -1287,10 +1294,14 @@ class MainWindow(QWidget):
 
     def dragEnterEvent(self, e):
         md = e.mimeData()
+        if e.source() is not None:   # RefPad's own drag-out coming back: nothing to add
+            return
         if md.hasUrls() or md.hasImage():
             e.acceptProposedAction()
 
     def dropEvent(self, e):
+        if e.source() is not None:
+            return
         md = e.mimeData()
         local = [u.toLocalFile() for u in md.urls() if u.isLocalFile()] if md.hasUrls() else []
         if local:
@@ -1586,18 +1597,21 @@ class MainWindow(QWidget):
         header(m, "Window")
         if self.float_mode:
             item(m, "Back to the full window", "open_full", self.toggle_float, shortcut="Ctrl+T")
+            self._top_app_menu(m)
             m.addAction(self.a_click_through)
             item(m, f"See-through ({round(self.windowOpacity() * 100)}%)", "opacity", self.cycle_opacity)
             item(m, "Minimise", "minimize", self.showMinimized)
         else:
             item(m, "Float on top of other apps", "float", self.toggle_float, shortcut="Ctrl+T")
             m.addAction(self.a_pin)
+            self._top_app_menu(m)
             m.addAction(self.a_click_through)
             item(m, "Exit full screen" if self.isFullScreen() else "Full screen", "open_full", self.toggle_fullscreen, shortcut="F11")
             if self.toolbar_folded():
                 item(m, "Show the tool bar", "tools_show", lambda: self.set_toolbar_hidden(False))
         m.addSeparator()
         self._settings_item(m)
+        m.addAction(self.a_shortcuts)
         self._popup(m, anchor_widget=anchor)
 
     def _fill_board_menu(self, m, short: bool = False):
@@ -1879,6 +1893,7 @@ class MainWindow(QWidget):
         elif self.pinned:
             flags |= Qt.WindowType.WindowStaysOnTopHint
         self.setWindowFlags(flags)
+        self._top_state = None   # a new native window: keep-on-top must be set again
         self.top.setVisible(not on)
         self.fheader.setVisible(on)
         self.dock.setVisible(on)
@@ -1898,8 +1913,95 @@ class MainWindow(QWidget):
         settings["float_opacity"] = nxt
         self.state.notify(f"See-through: {round((1 - nxt) * 100)}%" if nxt < 1 else "Solid window")
 
+    # ------------------------------------------------------------------ keep on top of one app
+
+    def _top_app_menu(self, m):
+        if not winapps.IS_WINDOWS:
+            return
+        cur = settings["top_app"]
+        s = menu(m)
+        s.setTitle(f"Keep on top of {winapps.app_name(cur)}" if cur else "Keep on top of one app")
+        s.setIcon(theme.icon("pin", theme.TEXT_2))
+        header(s, "Stay above this app while it's in front")
+        apps = winapps.open_apps()
+        if cur and cur not in dict(apps):
+            apps = [(cur, "")] + apps
+        for exe, title in apps:
+            label = winapps.app_name(exe) + (f"  ·  {title[:42]}" if title else "")
+            a = item(s, label, "pin", lambda e=exe: self.set_top_app(e))
+            a.setCheckable(True)
+            a.setChecked(exe == cur)
+        if not apps:
+            item(s, "Open the app first, then choose it here", "pin", lambda: None).setEnabled(False)
+        if cur:
+            s.addSeparator()
+            item(s, "Off", "close", lambda: self.set_top_app(""))
+        m.addMenu(s)
+
+    def set_top_app(self, exe: str, quiet: bool = False):
+        """RefPad stays above `exe` while it (or RefPad) is in front, and goes behind other apps; "" = off."""
+        settings["top_app"] = exe
+        self._top_state = None
+        if exe:
+            if self.a_pin.isChecked():   # one or the other
+                self.a_pin.setChecked(False)
+                self.toggle_pin()
+            self._top_timer.start()
+            self._check_top_app()
+            if not quiet:
+                self.state.notify(f"RefPad stays on top while {winapps.app_name(exe)} is in front")
+        else:
+            self._top_timer.stop()
+            winapps.set_topmost(int(self.winId()), self.float_mode or self.pinned)
+            if not quiet:
+                self.state.notify("Keep on top of one app: off")
+
+    def _check_top_app(self):
+        app = settings["top_app"]
+        if not app or not self.isVisible() or self.isMinimized():
+            return
+        fg = winapps.foreground()
+        if fg is None:
+            return
+        hwnd, exe, mine = fg
+        if mine:
+            return   # RefPad (or one of its dialogs) is in front: nothing changes
+        want = exe == app
+        if want != self._top_state:
+            winapps.set_topmost(int(self.winId()), want, behind=None if want else hwnd)
+            self._top_state = want
+
+    # ------------------------------------------------------------------ custom shortcuts
+
+    def named_actions(self):
+        """[(name, action)] of every command that can have a shortcut, by its label."""
+        found = [(n, a) for n, a in vars(self).items()
+                 if n.startswith("a_") and isinstance(a, QAction) and a.text() and n != "a_shortcuts"]
+        return sorted(found, key=lambda na: self.action_label(*na).lower())
+
+    SHORTCUT_LABELS = {"a_bw": "B&W (board)", "a_p_bw": "B&W (practice)", "a_flip": "Flip (board)",
+                       "a_p_flip": "Flip (practice)", "a_lock": "Lock picture in place", "a_lock_board": "Lock board",
+                       "a_next": "Next pose (practice)", "a_prev": "Previous pose (practice)",
+                       "a_page_next": "Next page (PDF)", "a_page_prev": "Previous page (PDF)",
+                       "a_open_any": "Open a board or PDF", "a_open": "Open a PDF (PDF reader)"}
+
+    def action_label(self, name: str, a) -> str:
+        return self.SHORTCUT_LABELS.get(name) or a.text().replace("&&", "&")
+
+    def apply_shortcuts(self):
+        from PySide6.QtGui import QKeySequence
+        custom = settings["shortcuts"] or {}
+        for name, a in self.named_actions():
+            keys = custom[name] if name in custom else None
+            if keys is None:
+                a.setShortcuts([QKeySequence(k) for k in self.shortcut_defaults.get(name, [])])
+            else:
+                a.setShortcuts([QKeySequence(keys)] if keys else [])
+
     def toggle_pin(self):
         self.pinned = self.a_pin.isChecked()
+        if self.pinned and settings["top_app"]:
+            self.set_top_app("", quiet=True)
         if not self.float_mode:
             geo = self.geometry()
             self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, self.pinned)

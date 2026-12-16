@@ -104,6 +104,38 @@ def paint_ink(p: QPainter, it, r: QRectF, k: float):
     p.restore()
 
 
+def export_for_drag(items) -> list:
+    """The pictures as files (cropped and looking as on the board) in a temporary folder, for dragging out."""
+    import os
+    import tempfile
+    from pathlib import Path
+    from refpad import paths
+    folder = Path(tempfile.gettempdir()) / "RefPad drag"
+    folder.mkdir(exist_ok=True)
+    for old in folder.iterdir():   # only RefPad's own earlier drags live here
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    files, used = [], set()
+    for n, it in enumerate(items, 1):
+        src = images.read_image(str(paths.IMG / it.image))
+        if src is None:
+            continue
+        img = images.item_picture(it, src)
+        alpha = img.hasAlphaChannel()
+        stem = Path(it.src).stem if it.src else f"RefPad picture {n}"
+        stem = "".join(c for c in stem if c not in '<>:"/\\|?*').strip() or f"RefPad picture {n}"
+        name, k = stem, 2
+        while name.lower() in used:
+            name, k = f"{stem} ({k})", k + 1
+        used.add(name.lower())
+        path = folder / (name + (".png" if alpha else ".jpg"))
+        if img.save(str(path), None, -1 if alpha else 95):
+            files.append(os.fspath(path))
+    return files
+
+
 def paint_note(p: QPainter, it, r: QRectF, k: float, show_text: bool = True):
     """A note card; `k` = screen pixels per board unit at scale 1 (scale x zoom)."""
     p.save()
@@ -250,6 +282,33 @@ class BoardView(QWidget):
             self.selected = items
             self.selectionChanged.emit()
             self.update()
+
+    def _drag_out(self, d):
+        """Puts the moved pictures back and starts a drag of picture files that other apps accept."""
+        from PySide6.QtCore import QMimeData, QPoint, QUrl
+        from PySide6.QtGui import QDrag
+        for i, x, y in d["origin"]:
+            i.cx, i.cy = x, y
+        self.state.moved()
+        self._drag = None
+        self.unsetCursor()
+        files = export_for_drag([i for i, _, _ in d["origin"] if i.image and not i.ink])
+        if not files:
+            return
+        md = QMimeData()
+        md.setUrls([QUrl.fromLocalFile(f) for f in files])
+        first = QImage(files[0])
+        if not first.isNull():
+            md.setImageData(first)
+        drag = QDrag(self)
+        drag.setMimeData(md)
+        if not first.isNull():
+            pm = QPixmap.fromImage(first.scaled(160, 160, Qt.AspectRatioMode.KeepAspectRatio,
+                                                Qt.TransformationMode.SmoothTransformation))
+            drag.setPixmap(pm)
+            drag.setHotSpot(QPoint(pm.width() // 2, pm.height() // 2))
+        drag.exec(Qt.DropAction.CopyAction)
+        self.update()
 
     def with_groups(self, items):
         """The items plus everything grouped with them."""
@@ -1094,6 +1153,9 @@ class BoardView(QWidget):
                     return
                 d["moved"] = True
                 self.state.bring_to_front([i for i, _, _ in d["origin"]])
+            if not self.rect().adjusted(-2, -2, 2, 2).contains(pos.toPoint()) and any(i.image and not i.ink for i, _, _ in d["origin"]):
+                self._drag_out(d)   # past the window's edge: the pictures go to another app
+                return
             for i, x, y in d["origin"]:
                 i.cx = x + delta.x() / self.zoom
                 i.cy = y + delta.y() / self.zoom

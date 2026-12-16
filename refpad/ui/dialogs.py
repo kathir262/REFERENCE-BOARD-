@@ -349,6 +349,89 @@ class SettingsDialog(QDialog):
         images.run_async(work, done)
 
 
+class ShortcutsDialog(QDialog):
+    """Keyboard shortcuts: click a box and press the keys; Clear leaves an action without a shortcut."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        from PySide6.QtGui import QKeySequence
+        from PySide6.QtWidgets import QGridLayout, QKeySequenceEdit
+        self.win = win
+        self.setWindowTitle("Keyboard shortcuts")
+        self.resize(560, 640)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 22, 24, 20)
+        lay.setSpacing(8)
+        lay.addWidget(_title("Keyboard shortcuts"))
+        lay.addWidget(_muted("Click a box and press the keys you want. Space, the arrow keys and Esc stay as they are."))
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        inner = QWidget()
+        grid = QGridLayout(inner)
+        grid.setContentsMargins(0, 6, 8, 6)
+        grid.setVerticalSpacing(4)
+        self.edits = {}
+        for row, (name, a) in enumerate(win.named_actions()):
+            grid.addWidget(QLabel(win.action_label(name, a)), row, 0)
+            ed = QKeySequenceEdit(a.shortcut())
+            ed.setMaximumSequenceLength(1)
+            ed.setMinimumWidth(150)
+            grid.addWidget(ed, row, 1)
+            clear = _button("Clear")
+            clear.clicked.connect(ed.clear)
+            grid.addWidget(clear, row, 2)
+            self.edits[name] = ed
+        grid.setColumnStretch(0, 1)
+        area.setWidget(inner)
+        lay.addWidget(area, 1)
+        self.warn = _muted("")
+        lay.addWidget(self.warn)
+        row = QHBoxLayout()
+        reset = _button("Reset all")
+        reset.clicked.connect(self._reset)
+        cancel = _button("Cancel")
+        cancel.clicked.connect(self.reject)
+        ok = _button("Save", "primary")
+        ok.clicked.connect(self._save)
+        row.addWidget(reset)
+        row.addStretch(1)
+        row.addWidget(cancel)
+        row.addWidget(ok)
+        lay.addLayout(row)
+        self._QKeySequence = QKeySequence
+
+    def _reset(self):
+        for name, ed in self.edits.items():
+            keys = self.win.shortcut_defaults.get(name) or []
+            ed.setKeySequence(self._QKeySequence(keys[0]) if keys else self._QKeySequence())
+
+    def _save(self):
+        seen = {}
+        acts = dict(self.win.named_actions())
+
+        def default(n):
+            return self.win.shortcut_defaults.get(n) or []
+        for name, ed in self.edits.items():
+            key = ed.keySequence().toString()
+            # Board and practice share some keys (H, G) on purpose: only a new clash is refused.
+            if key and key in seen and not (key in default(name) and key in default(seen[key])):
+                labels = [self.win.action_label(n, acts[n]) for n in (seen[key], name)]
+                self.warn.setText(f"{key} is used twice: {labels[0]} and {labels[1]}. Change one of them.")
+                return
+            if key:
+                seen[key] = name
+        custom = {}
+        for name, ed in self.edits.items():
+            key = ed.keySequence().toString()
+            default = self.win.shortcut_defaults.get(name) or []
+            if key != (default[0] if default else ""):
+                custom[name] = key
+        settings["shortcuts"] = custom
+        self.win.apply_shortcuts()
+        self.accept()
+
+
 class PictureInfoDialog(QDialog):
     """Picture info: its size, where it came from, show it in its folder, or replace it with another file."""
 
