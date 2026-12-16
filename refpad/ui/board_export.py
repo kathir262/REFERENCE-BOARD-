@@ -12,7 +12,7 @@ MARGIN = 40.0   # board units around the pictures
 def render_board(items, bg: QColor, max_side: float = MAX_SIDE, small: bool = False) -> QImage:
     """Runs on a worker thread. `items` are copies of the board items. `small`: drawn from the preview copies
     (for the gallery's board previews)."""
-    from refpad.ui.board_view import paint_grid, paint_note
+    from refpad.ui.board_view import paint_grid, paint_ink, paint_note
     if not items:
         raise ValueError("Nothing to export")
     r = items[0].bounds()
@@ -30,6 +30,9 @@ def render_board(items, bg: QColor, max_side: float = MAX_SIDE, small: bool = Fa
     for it in items:
         b = it.frame()
         target = QRectF((b.left() - r.left()) * k, (b.top() - r.top()) * k, b.width() * k, b.height() * k)
+        if it.ink:
+            paint_ink(p, it, target, it.scale * k)
+            continue
         if it.is_note:
             paint_note(p, it, target, it.scale * k)
             continue

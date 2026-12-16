@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QIcon, QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import QAction, QColor, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QPushButton, QSizeGrip,
                                QStackedWidget, QToolButton,
                                QVBoxLayout, QWidget, QWidgetAction)
@@ -105,6 +105,7 @@ class MainWindow(QWidget):
         if settings["float_mode"]:
             self.set_float(True, initial=True)
         self.board.set_board_locked(bool(settings["board_locked"]))
+        self.board.snap = bool(settings["snap_grid"])
         self._apply_mode(state.mode)
         QTimer.singleShot(7000, self._auto_check_updates)
 
@@ -148,6 +149,13 @@ class MainWindow(QWidget):
         self.a_lock = A("Lock", "lock", self.toggle_lock, "L", "Lock the selected images in place", checkable=True)
         self.a_export = A("Export board as PNG…", "export", self.export_board, "Ctrl+E")
         self.a_layout = A("Layout", "arrange", self.show_layout_menu, tip="Arrange, make the same size, align")
+        self.a_draw = A("Draw", "draw", self.show_draw_menu, tip="Draw on the board: pen, lines, arrows, boxes, ellipses (Esc stops)",
+                        checkable=True)
+        self.a_group = A("Group", "group", self.group_selected, "Ctrl+G", "Group: move and select together")
+        self.a_ungroup = A("Ungroup", "group", self.ungroup_selected, "Ctrl+Shift+G")
+        self.a_snap = A("Snap to grid", "grid", self.toggle_snap, "Ctrl+'", checkable=True)
+        self.a_snap.setChecked(bool(settings["snap_grid"]))
+        self._ink = {"kind": "pen", "color": "#FACC15", "width": 5.0}
         self.a_turn = A("Turn 15° right", "rotate", lambda: self.turn_selected(15), "]")
         self.a_turn_left = A("Turn 15° left", "rotate_left", lambda: self.turn_selected(-15), "[")
         self.a_straighten = A("Straighten", "reset", self.straighten_selected)
@@ -208,6 +216,7 @@ class MainWindow(QWidget):
         self.board_actions = [self.a_undo, self.a_redo, self.a_crop, self.a_note, self.a_picker, self.a_lock, self.a_export,
                               self.a_rename, self.a_lock_board, self.a_layout, self.a_turn, self.a_turn_left,
                               self.a_straighten, self.a_flip_v, self.a_save_pics, self.a_info,
+                              self.a_draw, self.a_group, self.a_ungroup, self.a_snap,
                               self.a_image, self.a_flip, self.a_bw, self.a_rotate, self.a_rotate_left, self.a_copy,
                               self.a_delete, self.a_arrange, self.a_select_all, self.a_front, self.a_back]
         self.practice_actions = [self.a_class, self.a_memory, self.a_history,
@@ -359,6 +368,7 @@ class MainWindow(QWidget):
             T(self.a_note, 4)
             T(self.a_picker, 5)
             T(self.a_layout, 0)
+            T(self.a_draw, 13)
             T(self.a_fit, 6)
             T(self.a_lock_board, 13)
         elif mode == PRACTICE:
@@ -773,6 +783,7 @@ class MainWindow(QWidget):
         self.a_crop.setEnabled(self.board.cropping or (len(pics) == 1 and len(sel) == 1 and not pics[0].locked))
         self.a_crop.setChecked(self.board.cropping)
         self.a_picker.setChecked(self.board.picking)
+        self.a_draw.setChecked(bool(self.board.draw_tool))
         self.a_lock.setChecked(bool(sel) and sel[-1].locked)
         self.a_undo.setEnabled(st.can_undo)
         self.a_redo.setEnabled(st.can_redo)
@@ -953,6 +964,12 @@ class MainWindow(QWidget):
         al.addSeparator()
         item(al, "Spread evenly across", "arrange", lambda: self.do_layout("spread", "x"))
         item(al, "Spread evenly down", "arrange", lambda: self.do_layout("spread", "y"))
+        m.addAction(self.a_snap)
+        sel = self.board.selected
+        if len(sel) >= 2:
+            item(m, "Group", "group", self.group_selected, shortcut="Ctrl+G")
+        if any(i.group for i in sel):
+            item(m, "Ungroup", "group", self.ungroup_selected, shortcut="Ctrl+Shift+G")
 
     def show_layout_menu(self):
         m = menu(self)
@@ -976,6 +993,100 @@ class MainWindow(QWidget):
         self.state.edited()
         if kind == "arrange" and len(items) == len(self.state.items):
             self.board.fit_all()
+
+    # ------------------------------------------------------------------ drawing, groups, snapping
+
+    INK_COLOURS = (("Yellow", "#FACC15"), ("Red", "#EF4444"), ("Blue", "#3B82F6"), ("Green", "#22C55E"),
+                   ("White", "#F4F4F5"), ("Black", "#111111"))
+    INK_WIDTHS = (("Thin", 2.5), ("Medium", 5.0), ("Thick", 10.0))
+
+    @staticmethod
+    def _swatch(color: str) -> QIcon:
+        pm = QPixmap(16, 16)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setBrush(QColor(color))
+        p.setPen(QPen(QColor("#71717A"), 1))
+        p.drawEllipse(1, 1, 14, 14)
+        p.end()
+        return QIcon(pm)
+
+    def show_draw_menu(self):
+        """The Draw button: pick a tool (it starts drawing), a colour and a thickness; Esc stops."""
+        drawing = bool(self.board.draw_tool)
+        self.a_draw.setChecked(drawing)
+        m = menu(self)
+        header(m, "Draw on the board")
+        for label, kind in (("Pen", "pen"), ("Straight line", "line"), ("Arrow", "arrow"), ("Box", "rect"), ("Ellipse", "ellipse")):
+            a = item(m, label, "draw", lambda k=kind: self._start_ink(kind=k))
+            a.setCheckable(True)
+            a.setChecked(drawing and self._ink["kind"] == kind)
+        header(m, "Colour")
+        for label, c in self.INK_COLOURS:
+            a = item(m, label, "draw", lambda c=c: self._start_ink(color=c))
+            a.setIcon(self._swatch(c))
+            a.setCheckable(True)
+            a.setChecked(self._ink["color"] == c)
+        header(m, "Thickness")
+        for label, w in self.INK_WIDTHS:
+            a = item(m, label, "draw", lambda w=w: self._start_ink(width=w))
+            a.setCheckable(True)
+            a.setChecked(self._ink["width"] == w)
+        if drawing:
+            m.addSeparator()
+            item(m, "Stop drawing", "close", lambda: self.board.set_draw_tool(None), shortcut="Esc")
+        self._popup(m, self.a_draw)
+
+    def _start_ink(self, **change):
+        self._ink.update(change)
+        self.state.set_mode(BOARD)
+        self.board.set_draw_tool(dict(self._ink))
+        if "kind" in change:
+            self.state.notify("Drawing: drag on the board · Esc or the Draw button to stop")
+
+    def _ink_menus(self, m, it):
+        def recolour(c):
+            it.ink = dict(it.ink, color=c)
+            self.state.edited()
+
+        def rewidth(w):
+            it.ink = dict(it.ink, width=w / max(0.05, it.scale))
+            self.state.edited()
+        for label, c in self.INK_COLOURS:
+            a = item(m, label, "draw", lambda c=c: recolour(c))
+            a.setIcon(self._swatch(c))
+        s = menu(m)
+        s.setTitle("Thickness")
+        s.setIcon(theme.icon("draw", theme.TEXT_2))
+        for label, w in self.INK_WIDTHS:
+            item(s, label, "draw", lambda w=w: rewidth(w))
+        m.addMenu(s)
+
+    def group_selected(self):
+        sel = self.board.selected
+        if len(sel) < 2:
+            return self.state.notify("Select two or more things first (Ctrl + drag a box)")
+        gid = os.urandom(4).hex()
+        for it in sel:
+            it.group = gid
+        self.state.edited()
+        self.state.notify(f"Grouped {len(sel)} · they move together · Ctrl+Shift+G to ungroup")
+
+    def ungroup_selected(self):
+        sel = [i for i in self.board.with_groups(self.board.selected) if i.group]
+        for it in sel:
+            it.group = ""
+        if sel:
+            self.state.edited()
+            self.state.notify("Ungrouped")
+
+    def toggle_snap(self):
+        on = self.a_snap.isChecked()
+        settings["snap_grid"] = on
+        self.board.snap = on
+        self.board.update()
+        self.state.notify("Snap to grid on: moved pictures line up on the grid" if on else "Snap to grid off")
 
     def _turnable(self):
         pics = [i for i in self.board.selected if not i.is_note and not i.locked]
@@ -1522,7 +1633,10 @@ class MainWindow(QWidget):
             return
         sel = self.board.selected
         pics = [i for i in sel if not i.is_note]
-        if it.is_note and len(sel) <= 1:
+        if it.ink and len(sel) <= 1:
+            header(m, "Drawing")
+            self._ink_menus(m, it)
+        elif it.is_note and len(sel) <= 1:
             header(m, "Note")
             if not short:
                 self._quick_row(m, ((self.a_copy, False), (self.a_delete, True)))

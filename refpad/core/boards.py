@@ -194,7 +194,7 @@ def _read_zip(path: str) -> Loaded:
         items, missing, done = [], 0, {}
         for d in board.get("items", []):
             arc = d.get("img", "")
-            if not arc and d.get("note") is not None:   # a text note
+            if not arc and (d.get("note") is not None or d.get("ink")):   # a text note or a drawing
                 items.append(BoardItem.from_json(dict(d, img="")))
                 continue
             if arc not in files:

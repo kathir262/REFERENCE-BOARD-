@@ -21,6 +21,7 @@ DEFAULTS = {
     "toolbar_side": "bottom",  # where the tool bar sits in the full window: bottom, left or right
     "toolbar_hidden": False,   # tool bar folded into a small round button
     "board_locked": False,     # Lock board: dragging only moves the view
+    "snap_grid": False,        # board grid with snapping
     "mode_board": True,        # Settings → Modes: which tabs show (one always stays on)
     "mode_practice": True,
     "mode_pdf": True,

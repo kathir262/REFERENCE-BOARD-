@@ -53,6 +53,8 @@ class BoardItem:
     note: str = ""      # a text note instead of a picture
     angle: float = 0.0  # free rotation on top of the quarter turns, degrees (-180..180]
     src: str = ""       # the file the picture came from, if known (Picture info, Show in folder)
+    ink: dict = None    # a drawing instead of a picture: kind, pts (around the centre, scale 1), color, width
+    group: str = ""     # items with the same group move and get selected together
 
     @property
     def is_note(self) -> bool:
@@ -129,6 +131,10 @@ class BoardItem:
             d["angle"] = round(self.angle, 2)
         if self.src:
             d["src"] = self.src
+        if self.ink:
+            d["ink"] = self.ink
+        if self.group:
+            d["group"] = self.group
         return d
 
     @staticmethod
@@ -149,7 +155,28 @@ class BoardItem:
         except (TypeError, ValueError):
             it.angle = 0.0
         it.src = str(d.get("src") or "")
+        ink = d.get("ink")
+        if isinstance(ink, dict) and isinstance(ink.get("pts"), list) and ink.get("kind") in INK_KINDS:
+            it.ink = {"kind": ink["kind"], "pts": [[float(x), float(y)] for x, y in ink["pts"]][:4000],
+                      "color": str(ink.get("color") or "#FACC15"), "width": max(0.5, min(80.0, float(ink.get("width", 6))))}
+        it.group = str(d.get("group") or "")
         return it
+
+
+INK_KINDS = ("pen", "line", "arrow", "rect", "ellipse")
+
+
+def ink_item(kind: str, board_pts, color: str, width: float) -> BoardItem:
+    """A drawing from points on the board: stored around its centre so it moves and scales like any item."""
+    xs = [p[0] for p in board_pts]
+    ys = [p[1] for p in board_pts]
+    pad = width / 2 + (width * 2 if kind == "arrow" else 0)
+    x0, x1, y0, y1 = min(xs) - pad, max(xs) + pad, min(ys) - pad, max(ys) + pad
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    it = BoardItem("", max(1, round(x1 - x0)), max(1, round(y1 - y0)), cx, cy, 1.0)
+    it.ink = {"kind": kind, "pts": [[round(x - cx, 2), round(y - cy, 2)] for x, y in board_pts],
+              "color": color, "width": float(width)}
+    return it
 
 
 def normalize_angle(a: float) -> float:

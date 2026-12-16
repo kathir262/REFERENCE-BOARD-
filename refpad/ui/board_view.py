@@ -63,6 +63,47 @@ def paint_grid(p: QPainter, r: QRectF, n: int):
     p.restore()
 
 
+SNAP = 50.0   # board grid with snapping: one square, in board units
+
+
+def ink_path(pts, kind: str, center: QPointF, k: float) -> QPainterPath:
+    """The drawing's outline on screen: `pts` around the item's centre, `k` = screen pixels per unit."""
+    path = QPainterPath()
+    q = [QPointF(center.x() + x * k, center.y() + y * k) for x, y in pts]
+    if not q:
+        return path
+    if kind in ("rect", "ellipse") and len(q) >= 2:
+        box = QRectF(q[0], q[-1]).normalized()
+        path.addRect(box) if kind == "rect" else path.addEllipse(box)
+        return path
+    path.moveTo(q[0])
+    for pt in q[1:]:
+        path.lineTo(pt)
+    if kind == "arrow" and len(q) >= 2:
+        a, b = q[0], q[-1]
+        ang = math.atan2(b.y() - a.y(), b.x() - a.x())
+        size = max(10.0, math.hypot(b.x() - a.x(), b.y() - a.y()) * 0.18)
+        for d in (2.6, -2.6):
+            path.moveTo(b)
+            path.lineTo(QPointF(b.x() - size * math.cos(ang - d), b.y() - size * math.sin(ang - d)))
+    return path
+
+
+def paint_ink(p: QPainter, it, r: QRectF, k: float):
+    """A drawing (pen line or shape); `k` = screen pixels per board unit at scale 1 (scale x zoom)."""
+    ink = it.ink
+    p.save()
+    p.setOpacity(it.opacity)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(QColor(ink["color"]), max(1.0, ink["width"] * k))
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawPath(ink_path(ink["pts"], ink["kind"], r.center(), k))
+    p.restore()
+
+
 def paint_note(p: QPainter, it, r: QRectF, k: float, show_text: bool = True):
     """A note card; `k` = screen pixels per board unit at scale 1 (scale x zoom)."""
     p.save()
@@ -114,6 +155,8 @@ class BoardView(QWidget):
         self.pad_top = 0       # parts of the view covered by bars (used when fitting)
         self.pad_bottom = 0
         self.board_locked = False   # Lock board: dragging only moves the view
+        self.draw_tool = None       # drawing: {"kind", "color", "width" (screen px)}; None = off
+        self.snap = False           # board grid with snapping
         self._drag = None
         self._space = False
         self._display = {}     # item id -> (signature, pre-scaled QImage)
@@ -207,6 +250,14 @@ class BoardView(QWidget):
             self.selected = items
             self.selectionChanged.emit()
             self.update()
+
+    def with_groups(self, items):
+        """The items plus everything grouped with them."""
+        groups = {it.group for it in items if it.group}
+        if not groups:
+            return list(items)
+        extra = [it for it in self.state.items if it.group in groups and it not in items]
+        return list(items) + extra
 
     def select_all(self):
         self.set_selected(list(self.state.items))
@@ -325,6 +376,21 @@ class BoardView(QWidget):
         ox = (self.width() / 2 - self.cx * self.zoom) % t - t / 2
         oy = (self.height() / 2 - self.cy * self.zoom) % t - t / 2
         p.drawTiledPixmap(self.rect(), self._grid[1], QPointF(-ox, -oy).toPoint())
+        if self.snap:   # the snapping grid: thin lines every SNAP board units
+            step = SNAP * self.zoom
+            while step < 14:
+                step *= 2
+            line = QColor(dot)
+            line.setAlpha(110)
+            p.setPen(QPen(line, 1))
+            x = (self.width() / 2 - self.cx * self.zoom) % step
+            while x < self.width():
+                p.drawLine(QPointF(x, 0), QPointF(x, self.height()))
+                x += step
+            y = (self.height() / 2 - self.cy * self.zoom) % step
+            while y < self.height():
+                p.drawLine(QPointF(0, y), QPointF(self.width(), y))
+                y += step
 
     def paintEvent(self, e):
         p = QPainter(self)
@@ -354,6 +420,16 @@ class BoardView(QWidget):
         if self._picking and self._pick:
             self._paint_loupe(p)
         d = self._drag
+        if d is not None and d.get("kind") == "ink" and self.draw_tool:
+            t = self.draw_tool
+            pen = QPen(QColor(t["color"]), max(1.0, t["width"]))
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            o = self.to_board(QPointF(0, 0))
+            p.drawPath(ink_path([[x - o.x(), y - o.y()] for x, y in d["pts"]], t["kind"], QPointF(0, 0), self.zoom))
         if d is not None and d.get("kind") == "band":
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
             pen = QPen(theme.color(theme.ACCENT), 1, Qt.PenStyle.DashLine)
@@ -414,6 +490,9 @@ class BoardView(QWidget):
             paint_grid(p, r, it.grid)
 
     def _draw_note(self, p: QPainter, it, r: QRectF):
+        if it.ink:
+            paint_ink(p, it, r, it.scale * self.zoom)
+            return
         editing = self._editor is not None and self._editor[1] is it
         paint_note(p, it, r, it.scale * self.zoom, show_text=not editing)
 
@@ -610,6 +689,19 @@ class BoardView(QWidget):
     @property
     def picking(self) -> bool:
         return self._picking
+
+    def set_draw_tool(self, tool):
+        """Starts drawing with `tool` (pen or a shape), or stops with None."""
+        self.draw_tool = tool
+        if tool:
+            if self._crop:
+                self.finish_crop()
+            self.set_selected([])
+            self.setCursor(Qt.CursorShape.CrossCursor)
+        else:
+            self.unsetCursor()
+        self.toolChanged.emit()
+        self.update()
 
     def set_board_locked(self, on: bool):
         """Lock board: dragging anywhere moves the view and the wheel or a pinch zooms; pictures can't be moved,
@@ -858,6 +950,10 @@ class BoardView(QWidget):
             self._drag = {"kind": "pan", "last": pos}
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             return
+        if self.draw_tool and e.button() == Qt.MouseButton.LeftButton:
+            b = self.to_board(pos)
+            self._drag = {"kind": "ink", "pts": [[b.x(), b.y()]]}
+            return
         if self._picking:
             if e.button() == Qt.MouseButton.LeftButton:
                 c = self._sample(pos)
@@ -909,7 +1005,7 @@ class BoardView(QWidget):
                     return
                 self.set_selected(self.selected + [it])
             elif it not in self.selected:
-                self.set_selected([it])
+                self.set_selected(self.with_groups([it]))
             self._drag = {"kind": "move", "start": pos, "moved": False,
                           "origin": [(i, i.cx, i.cy) for i in self.selected if not i.locked]}
         else:
@@ -930,6 +1026,9 @@ class BoardView(QWidget):
             self._crop_move(pos)
             return
         if d is None:
+            if self.draw_tool:
+                self.setCursor(Qt.CursorShape.CrossCursor)
+                return
             if self._crop:
                 pts, t = self._crop_points()
                 near = any(math.hypot(pt.x() - pos.x(), pt.y() - pos.y()) <= 12 for pt in pts.values())
@@ -945,6 +1044,16 @@ class BoardView(QWidget):
                 self.setCursor(Qt.CursorShape.SizeAllCursor)
             else:
                 self.unsetCursor()
+            return
+        if d["kind"] == "ink":
+            b = self.to_board(pos)
+            if self.draw_tool["kind"] == "pen":
+                last = d["pts"][-1]
+                if math.hypot(b.x() - last[0], b.y() - last[1]) * self.zoom >= 2:
+                    d["pts"].append([b.x(), b.y()])
+            else:
+                d["pts"] = [d["pts"][0], [b.x(), b.y()]]
+            self.update()
             return
         if d["kind"] == "rotate":
             it = d["item"]
@@ -966,7 +1075,7 @@ class BoardView(QWidget):
         if d["kind"] == "band":
             d["pos"] = pos
             box = QRectF(d["start"], pos).normalized()
-            hit = [it for it in self.state.items if self.screen_bounds(it).intersects(box)]
+            hit = self.with_groups([it for it in self.state.items if self.screen_bounds(it).intersects(box)])
             self.set_selected(d["base"] + [it for it in hit if it not in d["base"]])
             self.update()
             return
@@ -988,6 +1097,14 @@ class BoardView(QWidget):
             for i, x, y in d["origin"]:
                 i.cx = x + delta.x() / self.zoom
                 i.cy = y + delta.y() / self.zoom
+            if self.snap and d["origin"]:   # the moved pictures' top-left corner lands on the grid
+                moved = [i for i, _, _ in d["origin"]]
+                left = min(i.bounds().left() for i in moved)
+                top = min(i.bounds().top() for i in moved)
+                dx, dy = round(left / SNAP) * SNAP - left, round(top / SNAP) * SNAP - top
+                for i in moved:
+                    i.cx += dx
+                    i.cy += dy
             self.state.moved()
         elif d["kind"] == "resize":
             b = self.to_board(pos)
@@ -1011,9 +1128,16 @@ class BoardView(QWidget):
             elif not (e.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)):
                 hit = self.item_at(e.position())
                 if hit is not None:
-                    self.set_selected([hit])
+                    self.set_selected(self.with_groups([hit]))
         elif d["kind"] in ("resize", "resize_c", "rotate"):
             self.state.edited()
+        elif d["kind"] == "ink":
+            pts = d["pts"]
+            if len(pts) >= 2 and max(abs(pts[-1][0] - pts[0][0]), abs(pts[-1][1] - pts[0][1]),
+                                     max(abs(x - pts[0][0]) + abs(y - pts[0][1]) for x, y in pts)) * self.zoom > 3:
+                from refpad.core.store import ink_item
+                t = self.draw_tool
+                self.state.add_items([ink_item(t["kind"], pts, t["color"], t["width"] / max(0.05, self.zoom))], place=False)
         self._idle.start()
         self.update()
 
@@ -1024,7 +1148,7 @@ class BoardView(QWidget):
             self.finish_crop()
             return
         it = self.item_at(e.position())
-        if it is not None and it.is_note:
+        if it is not None and it.is_note and not it.ink:
             self.edit_note(it)
         elif it is not None:
             self.fit_item(it)
@@ -1060,6 +1184,9 @@ class BoardView(QWidget):
     # ------------------------------------------------------------------ keyboard
 
     def keyPressEvent(self, e):
+        if self.draw_tool and e.key() == Qt.Key.Key_Escape:
+            self.set_draw_tool(None)
+            return
         if e.key() == Qt.Key.Key_Space and not e.isAutoRepeat():
             self._space = True
             self.setCursor(Qt.CursorShape.OpenHandCursor)
