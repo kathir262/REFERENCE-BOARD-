@@ -239,13 +239,18 @@ object Importer {
             val (pfd, name) = entry
             status("Importing image ${i + 1} of ${files.size}…")
             val tmp = Storage.tempFile()
+            var gif = false
             val bmp = try {
-                if (copy(pfd, tmp)) ImageLoader.decodeFile(tmp) else null
+                if (copy(pfd, tmp)) ImageLoader.decodeFile(tmp)?.also { gif = Gifs.isAnimated(tmp) } else null
             } finally {
-                tmp.delete()
+                if (!gif) tmp.delete()
             }
-            if (bmp == null) continue
-            val image = ImageLoader.store(bmp)
+            if (bmp == null) {
+                tmp.delete()
+                continue
+            }
+            val image = ImageLoader.store(bmp, if (gif) tmp else null)
+            tmp.delete()
             val first = added == 0
             added++
             main.post {

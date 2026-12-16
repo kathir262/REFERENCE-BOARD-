@@ -223,6 +223,7 @@ object BoardFiles {
             if (it.angle != 0f) j.put("angle", Math.round(it.angle * 100) / 100.0)
             if (it.source.isNotEmpty()) j.put("src", it.source)
             if (it.group.isNotEmpty()) j.put("group", it.group)
+            if (it.noteColor.isNotEmpty()) j.put("ncolor", it.noteColor)
             items.put(j)
         }
         val json = JSONObject().put("app", "RefPad").put("format", FORMAT).put("view", JSONObject.NULL).put("items", items)
@@ -414,7 +415,7 @@ object BoardFiles {
         val entry = z.getEntry(arc) ?: return null
         val base = arc.substringAfterLast('/')
         val ext = base.substringAfterLast('.', "").lowercase()
-        if (ext !in setOf("jpg", "jpeg", "png", "webp")) return null
+        if (ext !in setOf("jpg", "jpeg", "png", "webp", "gif")) return null
         // Same picture as one already on screen (reopening the same board): share it.
         inMemory[base]?.let { img ->
             if (File(Storage.imgDir, base).length() == entry.size) return img
@@ -503,6 +504,7 @@ object BoardFiles {
         item.blur = j.optBoolean("blur", false)
         if (!item.isNote) item.angle = j.optDouble("angle", 0.0).toFloat()
         item.group = j.optString("group", "")
+        item.noteColor = j.optString("ncolor", "").takeIf { it in Notes.COLOURS } ?: ""
         item.source = j.optString("src", "").let { s -> s.substringAfterLast('\\').substringAfterLast('/') }
     }
 

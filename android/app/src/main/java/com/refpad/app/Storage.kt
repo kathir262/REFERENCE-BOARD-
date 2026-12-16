@@ -146,6 +146,7 @@ object Storage {
             if (it.source.isNotEmpty()) j.put("src", it.source)
             it.ink?.let { ink -> j.put("ink", ink.toJson()) }
             if (it.group.isNotEmpty()) j.put("gp", it.group)
+            if (it.noteColor.isNotEmpty()) j.put("nc", it.noteColor)
             itemsJson.put(j)
         }
         return itemsJson
@@ -271,6 +272,7 @@ object Storage {
                 item.source = j.optString("src", "")
                 if (isNote) item.ink = Ink.fromJson(j.optJSONObject("ink"))
                 item.group = j.optString("gp", "")
+                item.noteColor = j.optString("nc", "").takeIf { it in Notes.COLOURS } ?: ""
             })
         }
         return items

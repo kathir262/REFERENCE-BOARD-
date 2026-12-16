@@ -573,6 +573,8 @@ class BoardController(
         }
         canvas.onBoxSelected = { items, x, y -> showGroupMenu(items, x, y) }
         canvas.onNoteDoubleTapped = { editNote(it) }
+        canvas.onNoteBoxTapped = { item, line -> editItem(item) { it.note = Notes.toggle(it.note, line) } }
+        canvas.onNoteLinkTapped = { url -> openLink(url) }
         canvas.onInkDrawn = { item ->
             DataManager.items.add(item)
             DataManager.boardChanged()   // every stroke is its own undo step
@@ -968,7 +970,7 @@ class BoardController(
 
     /** A new note in the middle of the view (or at a long-pressed spot). */
     private fun addNote(at: Pair<Float, Float>?) {
-        host.askText("New note", "Type your note", "", multiLine = true) { text ->
+        host.askText("New note", "Type your note  ·  **bold**  ·  [ ] checklist  ·  links work", "", multiLine = true) { text ->
             if (text.isBlank()) return@askText
             val (cx, cy) = at ?: canvas.boardCenter()
             val note = RefBoardItem.newNote(text.trimEnd(), cx, cy)
@@ -978,7 +980,7 @@ class BoardController(
     }
 
     private fun editNote(item: RefBoardItem) {
-        host.askText("Edit note", "Type your note", item.note, multiLine = true) { text ->
+        host.askText("Edit note", "Type your note  ·  **bold**  ·  [ ] checklist  ·  links work", item.note, multiLine = true) { text ->
             val it = DataManager.items.firstOrNull { i -> i.id == item.id } ?: return@askText
             if (text.isBlank()) {
                 deleteItem(it)
@@ -1174,6 +1176,22 @@ class BoardController(
             Item("Flip ↕", R.drawable.ic_flip) { editItem(item) { it.flipUpsideDown() } },
             if (item.angle != 0f) Item("Straight", R.drawable.ic_reset) { editItem(item) { it.angle = 0f } } else null
         ), columns = 5)
+        item.image?.let { img -> Gifs.player(img.fileName) {} }?.let { pl ->
+            fun fmt(s: Float) = if (s == s.toInt().toFloat()) "${s.toInt()}" else "$s"
+            rows += MenuCard.Grid(listOf(
+                Item(if (pl.paused) "Play" else "Pause", if (pl.paused) R.drawable.ic_play else R.drawable.ic_pause) {
+                    pl.toggle(); canvas.invalidate()
+                },
+                Item("Step back", R.drawable.ic_prev) { pl.step(-Gifs.STEP_MS); canvas.invalidate() },
+                Item("Step on", R.drawable.ic_next) { pl.step(Gifs.STEP_MS); canvas.invalidate() },
+                Item("Speed ${fmt(pl.speed)}×", R.drawable.ic_timer) {
+                    val opts = listOf(0.25f, 0.5f, 1f, 1.5f, 2f)
+                    choose(x, y, "Animation speed", opts.map { "${fmt(it)}×" to (it == pl.speed) }, R.drawable.ic_timer) { i ->
+                        pl.changeSpeed(opts[i]); canvas.invalidate()
+                    }
+                }
+            ), columns = 4)
+        }
         if (item.crop != null) rows += Item("Show the whole picture", R.drawable.ic_fit) { editItem(item) { it.applyCrop(null) } }
         rows += Item("Picture info", R.drawable.ic_info) { showPictureInfo(item, x, y) }
         if (item.group.isNotEmpty()) rows += Item("Ungroup", R.drawable.ic_group) { ungroup(item) }
@@ -1312,15 +1330,33 @@ class BoardController(
         menu.show(x, y, rows)
     }
 
+    private fun openLink(url: String) {
+        try {
+            root.context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: android.content.ActivityNotFoundException) {
+            host.toast("No app can open that link")
+        }
+    }
+
     private fun showNoteMenu(item: RefBoardItem, x: Float, y: Float) {
+        val colours = MenuCard.Grid(Notes.COLOURS.map { (name, look) ->
+            Item(look.label, R.drawable.ic_dot, highlight = item.noteColor == name, tint = look.card) {
+                editItem(item) { it.noteColor = name }
+            }
+        }, columns = 6)
+        val links = Notes.links(item.note).take(5).map { url ->
+            val short = url.substringAfter("//")
+            Item("Open " + if (short.length > 34) short.take(33) + "…" else short, R.drawable.ic_open_full) { openLink(url) }
+        }
         menu.show(
             x, y, listOf(
                 Header("Note"),
+                colours,
                 Item("Edit note", R.drawable.ic_note) { editNote(item) },
                 Item("Opacity (${Math.round(item.opacity * 100)}%)…", R.drawable.ic_opacity) { chooseOpacity(item, x, y) },
                 Item(if (item.locked) "Unlock" else "Lock in place", R.drawable.ic_lock) { editItem(item) { it.locked = !it.locked } },
                 Item("Zoom to this note", R.drawable.ic_zoom) { canvas.fitItem(item) }
-            ) + (if (item.group.isNotEmpty()) listOf(Item("Ungroup", R.drawable.ic_group) { ungroup(item) }) else emptyList()
+            ) + links + (if (item.group.isNotEmpty()) listOf(Item("Ungroup", R.drawable.ic_group) { ungroup(item) }) else emptyList()
             ) + (if (toolbarCollapsed) listOf(
                 Item("Copy", R.drawable.ic_copy) { copySelected() },
                 Item("Delete", R.drawable.ic_delete, danger = true) { deleteItem(item) }

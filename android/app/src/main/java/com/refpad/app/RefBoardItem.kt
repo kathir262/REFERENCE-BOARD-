@@ -78,6 +78,8 @@ class RefBoardItem(
     var ink: Ink? = null
     /** Items with the same group are selected and moved together ("" = none). */
     var group: String = ""
+    /** A note's card colour ([Notes.COLOURS]; "" = the usual dark card). */
+    var noteColor: String = ""
     val isInk: Boolean get() = ink != null
 
     /** Size of the part that shows, before scaling and rotation (picture pixels, or note units). */
@@ -96,13 +98,13 @@ class RefBoardItem(
     fun snapshot(): RefBoardItem = RefBoardItem(
         image, x, y, scale, rotation, flipped, grayscale, crop?.let { RectF(it) }, opacity, locked, grid, values, blur,
         note, noteW, noteH, id
-    ).also { it.layout = layout; it.layoutKey = layoutKey; it.angle = angle; it.source = source; it.ink = ink; it.group = group }
+    ).also { it.layout = layout; it.layoutKey = layoutKey; it.angle = angle; it.source = source; it.ink = ink; it.group = group; it.noteColor = noteColor }
 
     /** A new item that looks the same (for copy and paste). */
     fun duplicate(): RefBoardItem = RefBoardItem(
         image, x, y, scale, rotation, flipped, grayscale, crop?.let { RectF(it) }, opacity, false, grid, values, blur,
         note, noteW, noteH
-    ).also { it.angle = angle; it.source = source; it.ink = ink }
+    ).also { it.angle = angle; it.source = source; it.ink = ink; it.noteColor = noteColor }
 
     /** Writes the on-board bounds (after rotation, around the free turn too) into [out] without allocating. */
     fun boundsInto(out: RectF) {
@@ -250,9 +252,9 @@ class RefBoardItem(
     /** The note's text laid out at scale 1 (kept for the screen's paints; made fresh for any other). */
     private fun noteLayout(p: ItemPaints = ItemPaints.screen): StaticLayout {
         val inner = (noteW - 2 * NOTE_PAD - 3f).roundToInt().coerceAtLeast(10)
-        val key = "$inner|$note"
+        val key = "$inner|$noteColor|$note"
         if (p === ItemPaints.screen) layout?.let { if (layoutKey == key) return it }
-        val text = note.ifEmpty { " " }
+        val text: CharSequence = if (note.isEmpty()) " " else Notes.spanned(note, noteColor)
         @Suppress("DEPRECATION")
         val l = if (android.os.Build.VERSION.SDK_INT >= 23) {
             StaticLayout.Builder.obtain(text, 0, text.length, p.noteText, inner).setIncludePad(false).build()
@@ -264,6 +266,37 @@ class RefBoardItem(
             layoutKey = key
         }
         return l
+    }
+
+    /** What is under a board point on a note: a checklist box (its line) or a link; null for anything else. */
+    sealed class NoteHit {
+        class Box(val line: Int) : NoteHit()
+        class Link(val url: String) : NoteHit()
+    }
+
+    fun noteHit(bx: Float, by: Float): NoteHit? {
+        if (!isNote || ink != null || note.isEmpty()) return null
+        val k = scale
+        val lx = (bx - (x + (NOTE_PAD + 3f) * k)) / k
+        val ly = (by - (y + NOTE_PAD * 0.7f * k)) / k
+        val l = noteLayout()
+        if (ly < 0f || ly > l.height || lx < -8f || lx > l.width) return null
+        val row = l.getLineForVertical(ly.roundToInt())
+        val off = l.getOffsetForHorizontal(row, lx)
+        val text = l.text
+        if (text is android.text.Spanned) {
+            text.getSpans(off, (off + 1).coerceAtMost(text.length), Notes.LinkSpan::class.java).firstOrNull()?.let {
+                val s = text.getSpanStart(it)
+                val e = text.getSpanEnd(it)
+                if (off in s until e) return NoteHit.Link(it.url)
+            }
+        }
+        val paraStart = text.lastIndexOf('\n', (off - 1).coerceAtLeast(0)).let { if (it < 0 || off == 0) 0 else it + 1 }
+        val lineNo = text.subSequence(0, paraStart).count { it == '\n' }
+        val src = note.split("\n").getOrNull(lineNo) ?: return null
+        val boxRight = l.getPrimaryHorizontal((paraStart + 1).coerceAtMost(text.length))
+        if (Notes.checked(src) != null && off - paraStart <= 1 && lx <= boxRight + NOTE_FONT * 0.3f) return NoteHit.Box(lineNo)
+        return null
     }
 
     /** Sets a note's height to fit its text (its width stays). */
@@ -292,8 +325,11 @@ class RefBoardItem(
         canvas.translate(0f, 3f * k)
         canvas.drawRoundRect(r, rad, rad, p.noteShadow)
         canvas.restore()
+        val look = Notes.look(noteColor)
+        p.noteFill.color = look.card
         p.noteFill.alpha = a
         canvas.drawRoundRect(r, rad, rad, p.noteFill)
+        p.noteBar.color = look.bar
         p.noteBar.alpha = a
         canvas.save()
         canvas.clipRect(r.left, r.top, r.left + 5f * k, r.bottom)
@@ -305,11 +341,13 @@ class RefBoardItem(
             canvas.translate(x + (NOTE_PAD + 3f) * k, y + NOTE_PAD * 0.7f * k)
             canvas.scale(k, k)
             canvas.clipRect(0f, 0f, noteW, noteH)
+            p.noteText.color = look.text
             p.noteText.alpha = a
             noteLayout(p).draw(canvas)
             canvas.restore()
         } else {
             // Too small to read: a few grey lines stand in for the text.
+            p.noteLines.color = if (noteColor.isEmpty()) Color.WHITE else Color.BLACK
             p.noteLines.alpha = (70 * opacity).roundToInt()
             val lh = height / 6f
             for (i in 1..3) {

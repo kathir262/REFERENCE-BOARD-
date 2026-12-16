@@ -71,6 +71,11 @@ class RefCanvasView @JvmOverloads constructor(
     var onSelectionChanged: (() -> Unit)? = null
     /** A note was double-tapped (edit it). */
     var onNoteDoubleTapped: ((RefBoardItem) -> Unit)? = null
+    /** A tap on a checklist box in a note (the line to tick or untick). */
+    var onNoteBoxTapped: ((RefBoardItem, Int) -> Unit)? = null
+    /** A tap on a link in a note that was already selected. */
+    var onNoteLinkTapped: ((String) -> Unit)? = null
+    private var pressedWasSelected = false
     /** Crop mode or the colour picker started or ended. */
     var onToolChanged: (() -> Unit)? = null
     /** The colour picker picked a colour (lifted the finger over the board). */
@@ -789,6 +794,7 @@ class RefCanvasView @JvmOverloads constructor(
         visibleRect.set(toBoardX(0f), toBoardY(0f), toBoardX(width.toFloat()), toBoardY(height.toFloat()))
         val shadow = 3f * density / boardScale
         val cropping = cropItem
+        var gifPlaying = false
         for (item in items) {
             if (item === cropping) continue
             item.boundsInto(itemRect)
@@ -805,8 +811,15 @@ class RefCanvasView @JvmOverloads constructor(
                     canvas.drawRect(itemRect.left + shadow, itemRect.top + shadow, itemRect.right + shadow, itemRect.bottom + shadow, shadowPaint)
                 }
             }
-            item.draw(canvas, drawRect, boardScale)
+            val gif = img?.let { Gifs.player(it.fileName) { invalidate() } }
+            if (gif != null) {   // an animated GIF: this moment's frame
+                item.draw(canvas, drawRect, boardScale, picture = gif.frame())
+                if (!gif.paused) gifPlaying = true
+            } else {
+                item.draw(canvas, drawRect, boardScale)
+            }
         }
+        if (gifPlaying) postInvalidateDelayed(33)
         if (cropping != null) {
             drawCropping(canvas, cropping)
         } else {
@@ -1002,6 +1015,15 @@ class RefCanvasView @JvmOverloads constructor(
                     pickShown = false
                     invalidate()
                 }
+                if (up && drag == Drag.PENDING_ITEM) {   // a tap on a note: a checklist box or a link?
+                    selectedItem?.let { item ->
+                        when (val h = item.noteHit(toBoardX(e.x), toBoardY(e.y))) {
+                            is RefBoardItem.NoteHit.Box -> if (!item.locked) onNoteBoxTapped?.invoke(item, h.line)
+                            is RefBoardItem.NoteHit.Link -> if (pressedWasSelected) onNoteLinkTapped?.invoke(h.url)
+                            null -> {}
+                        }
+                    }
+                }
                 if (drag == Drag.INK) {
                     if (up) finishInk()
                     inkPts.clear()
@@ -1082,6 +1104,7 @@ class RefCanvasView @JvmOverloads constructor(
             return
         }
         val hit = hitTest(x, y)
+        pressedWasSelected = hit != null && hit === selectedItem
         if (hit != null) {
             select(hit)
             if (hit.locked) {
@@ -1133,6 +1156,16 @@ class RefCanvasView @JvmOverloads constructor(
                 invalidate()
             }
             Drag.ITEM -> selectedItem?.let {
+                if (it.image != null && outsideIntoOtherApp(x, y)) {   // split screen: the picture goes to the other app
+                    it.x = itemStartX
+                    it.y = itemStartY
+                    groupMates.forEachIndexed { i, m -> if (groupStart.size == groupMates.size * 2) { m.x = groupStart[2 * i]; m.y = groupStart[2 * i + 1] } }
+                    boardDirty = false
+                    drag = Drag.NONE
+                    DataManager.itemsMoved()
+                    DragOut.start(this, it)
+                    return
+                }
                 val dx = (x - downX) / boardScale
                 val dy = (y - downY) / boardScale
                 it.x = itemStartX + dx
@@ -1167,6 +1200,19 @@ class RefCanvasView @JvmOverloads constructor(
         }
         lastX = x
         lastY = y
+    }
+
+    /** The finger left RefPad's window while two apps share the screen. */
+    private fun outsideIntoOtherApp(x: Float, y: Float): Boolean {
+        val act = context as? android.app.Activity ?: return false
+        if (!act.isInMultiWindowMode) return false
+        val loc = IntArray(2)
+        getLocationOnScreen(loc)
+        val win = android.graphics.Rect()
+        getWindowVisibleDisplayFrame(win)
+        val sx = loc[0] + x
+        val sy = loc[1] + y
+        return sx < win.left - 4 || sx > win.right + 4 || sy < win.top - 4 || sy > win.bottom + 4
     }
 
     /** Moves [items] together so the top-left corner of all of them lands on the snapping grid. */

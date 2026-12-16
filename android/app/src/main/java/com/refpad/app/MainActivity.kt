@@ -410,7 +410,7 @@ class MainActivity : Activity(), BoardController.Host {
             when (event.action) {
                 android.view.DragEvent.ACTION_DRAG_STARTED -> {
                     val d = event.clipDescription
-                    d != null && (d.hasMimeType("image/*") || d.hasMimeType("application/pdf") ||
+                    event.localState != DragOut.LOCAL && d != null && (d.hasMimeType("image/*") || d.hasMimeType("application/pdf") ||
                         d.hasMimeType("application/octet-stream") || d.hasMimeType("application/zip"))
                 }
                 android.view.DragEvent.ACTION_DRAG_ENTERED -> {

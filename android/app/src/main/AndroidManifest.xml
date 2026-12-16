@@ -82,6 +82,12 @@
             android:taskAffinity="com.refpad.picker"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <provider
+            android:name=".PictureProvider"
+            android:authorities="${applicationId}.pictures"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <service
             android:name=".FloatingOverlayService"
             android:exported="false"

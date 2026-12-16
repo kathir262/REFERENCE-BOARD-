@@ -95,8 +95,19 @@ object ImageLoader {
      * Saves a compact copy (so the board can be restored later), then moves the pixels to GPU memory.
      * The [bmp] passed in must not be used afterwards.
      */
-    fun store(bmp: Bitmap): RefImage {
+    fun store(bmp: Bitmap, gif: File? = null): RefImage {
         val id = Storage.newId()
+        if (gif != null) {   // an animated GIF keeps its own file, so it can play on the board
+            val name = "$id.gif"
+            try {
+                Storage.imgDir.mkdirs()
+                gif.copyTo(File(Storage.imgDir, name), overwrite = true)
+                val preview = makePreview(bmp)
+                return RefImage(name, toDisplay(bmp), preview?.let { toDisplay(it) })
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not keep the GIF", e)
+            }
+        }
         val (format, ext, quality) = when {
             !bmp.hasAlpha() -> Triple(Bitmap.CompressFormat.JPEG, "jpg", 90)
             Build.VERSION.SDK_INT >= 30 -> Triple(Bitmap.CompressFormat.WEBP_LOSSY, "webp", 90)
