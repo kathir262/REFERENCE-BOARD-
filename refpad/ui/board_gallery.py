@@ -65,6 +65,10 @@ class Card(QFrame):
         parts = [f"{entry['pictures']} picture{'s' if entry['pictures'] != 1 else ''}"]
         if entry["notes"]:
             parts.append(f"{entry['notes']} note{'s' if entry['notes'] != 1 else ''}")
+        if entry.get("poses"):
+            parts.append(f"{entry['poses']} pose{'s' if entry['poses'] != 1 else ''}")
+        if entry.get("pdfs"):
+            parts.append(f"{entry['pdfs']} PDF{'s' if entry['pdfs'] != 1 else ''}")
         parts.append(ago(entry["mtime"]))
         info = QLabel(("Open now · " if current else "") + " · ".join(parts), objectName="CardInfo")
         info.setProperty("current", current)
@@ -235,9 +239,10 @@ class BoardGallery(QWidget):
         self.win.files.new_board()
 
     def start_fresh(self, mode: str):
-        """Practice or PDF from the gallery start with a new empty board (the last one stays in the gallery)."""
+        """Practice or PDF from the gallery start a new board of their own: empty, with no practice poses and no
+        PDFs from other boards (the last board stays in the gallery). PDF asks for the PDF to read straight away."""
         self.hide()
-        self.win.files.new_board(mode)
+        self.win.files.new_board(mode, then=(lambda: self.win.pick_pdf(PDF)) if mode == PDF else None)
 
     def open_file(self):
         folder = boards.default_folder()

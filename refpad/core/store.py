@@ -287,6 +287,7 @@ class State(QObject):
     practiceChanged = Signal()     # the list of poses changed
     poseChanged = Signal()         # a different pose is showing
     docsChanged = Signal()         # recent PDFs changed (or the open one)
+    projectChanged = Signal()      # the board's practice list or PDFs changed (saved in its file)
     modeChanged = Signal(str)
     boardFileChanged = Signal()    # the board's file name or its saved/unsaved state changed
     boardReplaced = Signal()       # a different board was opened or a new one started
@@ -307,6 +308,8 @@ class State(QObject):
         self.board_path = None         # the .refpad file this board belongs to (None = untitled)
         self.board_dirty = False       # changed since it was last saved to that file
         self.board_suggested = ""      # name to offer when saving an untitled board
+        self._saved_project = None     # the practice list and PDFs as last saved in the board's file
+        self.legacy = None             # practice and PDFs from before 1.7.2 (shared by all boards), for their board
         self.screen_aspect = 16 / 9    # set by the board view, used to lay out rows
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -510,7 +513,9 @@ class State(QObject):
             self.board_dirty = dirty
             self.boardFileChanged.emit()
 
-    def mark_saved(self, path: str):
+    def mark_saved(self, path: str, project=None):
+        if project is not None:
+            self._saved_project = project
         self.board_path = path
         self.board_suggested = ""
         self.board_dirty = False
@@ -527,17 +532,83 @@ class State(QObject):
         self.boardFileChanged.emit()
         self.schedule_save()
 
-    def replace_board(self, items: list, path=None, view=None, suggested: str = ""):
-        """Shows a different board (opened from a file, or a new empty one)."""
+    def replace_board(self, items: list, path=None, view=None, suggested: str = "", project=None):
+        """Shows a different board (opened from a file, or a new empty one) with its own practice list and
+        PDFs (`project`, as saved in its file; None = none)."""
         self.items = list(items)
         self._forget_history()
         self.board_path = path
         self.board_suggested = suggested
         self.board_dirty = False
         self.view = view
+        self._apply_project(project)
+        self._saved_project = self.project_json()
         self.boardChanged.emit()
         self.boardReplaced.emit()
         self.boardFileChanged.emit()
+        self.practiceChanged.emit()
+        self.poseChanged.emit()
+        self.docsChanged.emit()
+        self.schedule_save()
+
+    # ------------------------------------------------------------------ the board's practice list and PDFs
+
+    @property
+    def has_content(self) -> bool:
+        """Anything worth keeping: pictures, notes, drawings, practice poses or PDFs."""
+        return bool(self.items or self.practice or self.docs)
+
+    def project_json(self) -> dict:
+        """The practice list and PDFs that belong to this board (saved in its .refpad file)."""
+        return {"practice": {"poses": [p.to_json() for p in self.practice], "index": self.practice_index,
+                             "interval": self.interval, "flip": self.practice_flip, "gray": self.practice_gray},
+                "docs": [d.to_json() for d in self.docs]}
+
+    def _apply_project(self, project):
+        project = project if isinstance(project, dict) else {}
+        prac = project.get("practice") if isinstance(project.get("practice"), dict) else {}
+        self.practice = []
+        for v in prac.get("poses") or []:
+            try:
+                self.practice.append(Pose.from_json(v))
+            except (IndexError, ValueError, TypeError):
+                continue
+        try:
+            index = int(prac.get("index", 0))
+        except (ValueError, TypeError):
+            index = 0
+        self.practice_index = max(0, min(index, len(self.practice) - 1)) if self.practice else 0
+        if prac.get("interval") in INTERVALS:
+            self.interval = int(prac["interval"])
+        self.practice_flip = bool(prac.get("flip"))
+        self.practice_gray = bool(prac.get("gray"))
+        self.docs = []
+        for d in project.get("docs") or []:
+            try:
+                self.docs.append(Doc.from_json(d))
+            except (KeyError, ValueError, TypeError):
+                continue
+
+    @property
+    def project_unsaved(self) -> bool:
+        """The practice list, the pose showing or a PDF's reading place changed since the board was saved."""
+        return self.project_json() != self._saved_project
+
+    def _project_changed(self):
+        """The practice list or the PDFs changed: the board's file needs saving."""
+        self._set_dirty(True)
+        self.projectChanged.emit()
+
+    def adopt_legacy(self):
+        """Gives the practice list and PDFs from before 1.7.2 to the board showing (its file saves them)."""
+        if not self.legacy:
+            return
+        self._apply_project(self.legacy.get("project"))
+        self.legacy = None
+        self.practiceChanged.emit()
+        self.poseChanged.emit()
+        self.docsChanged.emit()
+        self._project_changed()
         self.schedule_save()
 
     # ------------------------------------------------------------------ practice
@@ -553,6 +624,7 @@ class State(QObject):
         self.practice_index = max(0, min(start, len(self.practice) - 1)) if self.practice else 0
         self.practiceChanged.emit()
         self.poseChanged.emit()
+        self._project_changed()
         self.schedule_save()
 
     def add_practice(self, poses: list, jump: bool = False):
@@ -565,6 +637,7 @@ class State(QObject):
         if jump or first_new == 0:
             self.practice_index = first_new
             self.poseChanged.emit()
+        self._project_changed()
         self.schedule_save()
 
     def clear_practice(self):
@@ -587,6 +660,7 @@ class State(QObject):
             self.practice_index = 0
             self.practiceChanged.emit()
             self.poseChanged.emit()
+            self._project_changed()
             self.schedule_save()
 
     def go_to_pose(self, index: int):
@@ -613,6 +687,7 @@ class State(QObject):
                 self.practice_index = max(0, self.practice_index - 1) if self.practice_index > i else 0
             self.practiceChanged.emit()
             self.poseChanged.emit()
+            self._project_changed()
             self.schedule_save()
 
     # ------------------------------------------------------------------ PDFs
@@ -635,6 +710,7 @@ class State(QObject):
         self.docs.insert(0, doc)
         del self.docs[MAX_DOCS:]
         self.docsChanged.emit()
+        self._project_changed()
         self.schedule_save()
         return doc
 
@@ -644,12 +720,14 @@ class State(QObject):
         i = self.docs.index(doc)
         self.docs.remove(doc)
         self.docsChanged.emit()
+        self._project_changed()
         self.schedule_save()
 
         def undo():
             if doc not in self.docs:
                 self.docs.insert(min(i, len(self.docs)), doc)
                 self.docsChanged.emit()
+                self._project_changed()
                 self.schedule_save()
 
         self.notify(f"Removed “{doc.title}” from recent", undo)
@@ -675,6 +753,9 @@ class State(QObject):
             "board_path": self.board_path,
             "board_dirty": self.board_dirty,
             "board_suggested": self.board_suggested,
+            "pv": 2,   # 1.7.2: the practice list and PDFs belong to the board
+            "saved_project": self._saved_project,
+            "legacy": self.legacy,
         }
         tmp = paths.STATE_FILE.with_suffix(".tmp")
         try:
@@ -720,11 +801,24 @@ class State(QObject):
         self.board_path = data.get("board_path") or None
         self.board_dirty = bool(data.get("board_dirty"))
         self.board_suggested = str(data.get("board_suggested") or "")
+        if data.get("pv") == 2:
+            self._saved_project = data.get("saved_project")
+            self.legacy = data.get("legacy") if isinstance(data.get("legacy"), dict) else None
+        elif self.practice or self.docs:
+            # Before 1.7.2 every board shared one practice list and one PDF list.
+            if self.board_path or self.items:
+                self.board_dirty = True   # they stay with the board showing, and go into its file
+            else:   # an empty new board: they go back to the board they came from (see BoardFiles)
+                self.legacy = {"project": self.project_json(), "owner": None}
+                self._apply_project(None)
         self.delete_unused_images()
 
     def delete_unused_images(self):
         """Removes stored pictures that nothing uses any more (runs at start-up, after undo is no longer possible)."""
         used = {it.image for it in self.items if it.image} | {p.ref for p in self.practice if p.kind == "img"}
+        for v in (((self.legacy or {}).get("project") or {}).get("practice") or {}).get("poses") or []:
+            if isinstance(v, list) and len(v) > 1 and v[0] == "img":
+                used.add(str(v[1]))
         keep = used | {preview_name(n) for n in used}
         try:
             for f in paths.IMG.iterdir():

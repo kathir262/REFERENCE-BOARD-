@@ -1,9 +1,10 @@
 """Boards as files: the board gallery, New / Open / Save as / Rename.
 
-Every board is a .refpad file. Boards live in Documents\\RefPad Boards (the gallery lists that folder and
+Every board is a .refpad file: its pictures, notes and drawings, and also its own practice list and PDFs
+(a new board starts with none). Boards live in Documents\\RefPad Boards (the gallery lists that folder and
 recent boards kept elsewhere) and save themselves a few seconds after each change, when you switch boards
-and when you close RefPad. An untitled board with pictures is saved into that folder when you leave it,
-after RefPad asks for its name.
+and when you close RefPad. An untitled board with anything in it is saved into that folder when you leave
+it, after RefPad asks for its name.
 """
 import dataclasses
 import os
@@ -32,6 +33,8 @@ class BoardFiles:
         self._auto.setInterval(3000)
         self._auto.timeout.connect(self._autosave)
         state.boardChanged.connect(self._kick)
+        state.projectChanged.connect(self._kick)
+        self._place_legacy()
 
     def _kick(self):
         if self.state.board_path:
@@ -39,8 +42,27 @@ class BoardFiles:
 
     def _autosave(self):
         st = self.state
-        if st.board_path and st.board_dirty and st.items and not self._saving and not self._queue:
+        if st.board_path and st.board_dirty and st.has_content and not self._saving and not self._queue:
             self._write(st.board_path, quiet=True)
+
+    def _place_legacy(self):
+        """Before 1.7.2 all boards shared one practice list and one PDF list. If a new empty board was showing
+        when RefPad updated, they belong to the board used last: it gets them the next time it opens."""
+        st = self.state
+        if not st.legacy or st.legacy.get("owner"):
+            return
+        owner = next(iter(self.recent()), None)
+        if owner is None:
+            newest = boards.list_library()
+            owner = newest[0]["path"] if newest else None
+        if owner is None:
+            st.adopt_legacy()   # no boards yet: they stay on this board
+        else:
+            st.legacy["owner"] = owner
+            st.schedule_save()
+
+    def _same(self, a, b) -> bool:
+        return bool(a and b) and os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
     def unique_path(self, name: str) -> str:
         """A new file for a board called `name` in Documents\\RefPad Boards ("name 2" if it is taken)."""
@@ -68,12 +90,18 @@ class BoardFiles:
     def _snapshot(self):
         st = self.state
         b = self.win.board
-        return [it.to_json() for it in st.items], [round(b.cx, 2), round(b.cy, 2), round(b.zoom, 5)]
+        reader = getattr(self.win, "pdf", None)
+        if reader is not None and hasattr(reader, "_remember"):
+            try:
+                reader._remember()   # the PDF's reading place as it is right now
+            except Exception:
+                pass
+        return [it.to_json() for it in st.items], [round(b.cx, 2), round(b.cy, 2), round(b.zoom, 5)], st.project_json()
 
     def save(self, then=None) -> bool:
         """Ctrl+S: saves now (an untitled board goes into Documents\\RefPad Boards under its name)."""
         if not self.state.board_path:
-            if not self.state.items:
+            if not self.state.has_content:
                 return False
             self._write(self.unique_path(self.name_for_untitled()), then)
             return True
@@ -95,9 +123,9 @@ class BoardFiles:
 
     def _write(self, path: str, then=None, quiet: bool = False):
         """Saves the board as it is right now; writes happen one after another on a worker thread."""
-        items_json, view = self._snapshot()
+        items_json, view, project = self._snapshot()
         snap = [dataclasses.replace(i) for i in self.state.items]   # for the gallery preview
-        self._queue.append((path, items_json, view, then, snap, quiet))
+        self._queue.append((path, items_json, view, project, then, snap, quiet))
         if not self._saving:
             self._next()
 
@@ -105,7 +133,7 @@ class BoardFiles:
         if not self._queue:
             return
         self._saving = True
-        path, items_json, view, then, snap, quiet = self._queue.pop(0)
+        path, items_json, view, project, then, snap, quiet = self._queue.pop(0)
         st = self.state
         if not quiet:
             st.busy(f"Saving “{Path(path).stem}”…")
@@ -117,7 +145,7 @@ class BoardFiles:
             else:
                 same = st.board_path and os.path.normcase(os.path.abspath(st.board_path)) == os.path.normcase(os.path.abspath(path))
                 if same or st.board_path is None:
-                    st.mark_saved(path)
+                    st.mark_saved(path, project)
                 self._remember(path)
                 if not quiet:
                     st.notify(f"Saved “{Path(path).stem}”")
@@ -130,21 +158,21 @@ class BoardFiles:
         def work():
             from refpad.ui.board_export import render_board
             try:
-                preview = render_board(snap, bg, max_side=720, small=True) if snap else None
+                preview = render_board(snap, bg, max_side=720, small=True) if snap else _pose_preview(project)
             except Exception:
                 preview = None   # the board is still saved, just without a gallery picture
-            boards.write_board(path, items_json, view, preview)
+            boards.write_board(path, items_json, view, preview, project)
 
         images.run_async(work, done)
 
     def save_now_if_needed(self):
         """On close: a board that has a file is written straight away (it only takes a moment)."""
         st = self.state
-        if st.board_path and st.board_dirty and st.items:
-            items_json, view = self._snapshot()
+        if st.board_path and (st.board_dirty or st.project_unsaved) and st.has_content:
+            items_json, view, project = self._snapshot()
             try:
-                boards.write_board(st.board_path, items_json, view)
-                st.mark_saved(st.board_path)
+                boards.write_board(st.board_path, items_json, view, None, project)
+                st.mark_saved(st.board_path, project)
                 self._remember(st.board_path)
             except boards.BoardError:
                 pass   # the board itself is still kept by RefPad and comes back next time
@@ -153,10 +181,10 @@ class BoardFiles:
         """Keeps the board on screen before another one is shown, then calls then(): a board with a file saves
         itself; an untitled one with pictures is saved into Documents\\RefPad Boards (named first)."""
         st = self.state
-        if not st.items:
+        if not st.has_content:
             return then()
         if st.board_path:
-            return self._write(st.board_path, then, quiet=True) if st.board_dirty else then()
+            return self._write(st.board_path, then, quiet=True) if st.board_dirty or st.project_unsaved else then()
         self._write(self.unique_path(self.name_for_untitled()), then)
 
     def name_for_untitled(self) -> str:
@@ -168,13 +196,16 @@ class BoardFiles:
 
     # ------------------------------------------------------------------ new / open
 
-    def new_board(self, mode=BOARD):
-        """An empty canvas right away (name it from its title, or RefPad asks when you leave it)."""
+    def new_board(self, mode=BOARD, then=None):
+        """A new, empty board right away: no pictures, no practice poses, no PDFs (name it from its title,
+        or RefPad asks when you leave it). `then` runs once it is showing."""
         def go():
             self.state.replace_board([], None, None)
             self.state.set_mode(mode)
+            if then:
+                then()
         st = self.state
-        if not st.items and not st.board_path and not st.board_suggested:
+        if not st.has_content and not st.board_path and not st.board_suggested:
             return go()   # already an empty, unnamed board
         self._before_switch(go)
 
@@ -245,11 +276,11 @@ class BoardFiles:
         st = self.state
         if st.board_path and os.path.normcase(os.path.abspath(st.board_path)) == os.path.normcase(os.path.abspath(path)):
             # The file of the board that is showing: bring back the saved version from disk.
-            if st.items and not st.board_dirty:
+            if st.has_content and not st.board_dirty:
                 st.set_mode(BOARD)
                 st.notify(f"“{Path(path).stem}” is already open")
                 return
-            if st.items and not self._confirm_revert(Path(path).stem):
+            if st.has_content and not self._confirm_revert(Path(path).stem):
                 return
             return self._load(path)
         self._before_switch(lambda: self._load(path))
@@ -276,7 +307,9 @@ class BoardFiles:
             st.notify(msg)
             return
         own = res.kind == "refpad" or res.kind == "refpad-v1"
-        st.replace_board(res.items, path if own else None, res.view, "" if own else Path(path).stem)
+        st.replace_board(res.items, path if own else None, res.view, "" if own else Path(path).stem, res.project)
+        if res.project is None and st.legacy and self._same(st.legacy.get("owner"), path):
+            st.adopt_legacy()   # its practice list and PDFs from before 1.7.2 come back to it
         if own:
             self._remember(path)
         st.set_mode(BOARD)
@@ -301,9 +334,25 @@ class BoardFiles:
         item(m, "Open a board file…", "folder", self.open_dialog, shortcut="Ctrl+O")
         if short:
             return
-        item(m, "Save a copy as…", "copy", self.save_as, enabled=bool(st.items), shortcut="Ctrl+Shift+S")
+        item(m, "Save a copy as…", "copy", self.save_as, enabled=st.has_content, shortcut="Ctrl+Shift+S")
         if st.board_path:
             item(m, "Show in folder", "folder", lambda: show_in_folder(st.board_path))
+
+
+def _pose_preview(project):
+    """A gallery picture for a board with no pictures on it: its first practice pose."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage
+    from refpad import paths
+    for v in ((project or {}).get("practice") or {}).get("poses") or []:
+        kind, ref = v[0], v[1]
+        src = paths.IMG / ref if kind == "img" else Path(ref) if kind == "file" else None
+        if src is None or not src.exists():
+            continue
+        img = QImage(str(src))
+        if not img.isNull():
+            return img.scaled(720, 720, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    return None
 
 
 def show_in_folder(path: str):

@@ -51,9 +51,10 @@ def clean_name(name: str) -> str:
 
 # ----------------------------------------------------------------------------- saving
 
-def write_board(path: str, items_json: list, view, preview: QImage = None):
+def write_board(path: str, items_json: list, view, preview: QImage = None, project: dict = None):
     """Writes the board to `path` (atomically: a half-written file never replaces a good one).
-    `preview`: a small picture of the board for the gallery (stored as preview.jpg)."""
+    `preview`: a small picture of the board for the gallery (stored as preview.jpg).
+    `project`: the board's practice list and PDFs (State.project_json); practice pictures go in the file too."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists() and not zipfile.is_zipfile(target):
@@ -66,10 +67,29 @@ def write_board(path: str, items_json: list, view, preview: QImage = None):
     for d in items_json:
         if d.get("img") and d["img"] not in names:
             names.append(d["img"])
+    needed = set(names)   # a board picture that is missing stops the save; a practice one is just left out
+    practice, docs = None, None
+    if project:
+        prac = dict(project.get("practice") or {})
+        poses = []
+        for v in prac.get("poses") or []:
+            kind, ref, page = str(v[0]), str(v[1]), int(v[2]) if len(v) > 2 else 0
+            if kind == "img":
+                if not (paths.IMG / ref).exists():
+                    continue
+                if ref not in names:
+                    names.append(ref)
+                ref = "images/" + ref
+            poses.append([kind, ref, page])
+        prac["poses"] = poses
+        practice, docs = prac, list(project.get("docs") or [])
     try:
         with zipfile.ZipFile(tmp, "w") as z:
             board = {"app": "RefPad", "format": FORMAT, "view": view,
                      "items": [dict(d, img="images/" + d["img"]) if d.get("img") else d for d in items_json]}
+            if practice is not None:
+                board["practice"] = practice
+                board["docs"] = docs
             z.writestr("board.json", json.dumps(board, indent=1), compress_type=zipfile.ZIP_DEFLATED)
             if preview is not None and not preview.isNull():
                 from PySide6.QtCore import QBuffer, QByteArray, QIODevice
@@ -84,7 +104,7 @@ def write_board(path: str, items_json: list, view, preview: QImage = None):
                     src = paths.IMG / n
                     if src.exists():   # pictures are already compressed: store them as they are
                         z.write(src, "images/" + n, compress_type=zipfile.ZIP_STORED)
-                    elif n == name:
+                    elif n == name and name in needed:
                         raise BoardError(f"A picture of this board is missing ({name}).")
         os.replace(tmp, target)
     except OSError as e:
@@ -112,13 +132,15 @@ def read_preview(path: str):
 
 
 def summary(path: str):
-    """(pictures, notes) on a board file, or None if it can't be read."""
+    """(pictures, notes, practice poses, PDFs) in a board file, or None if it can't be read."""
     try:
         with zipfile.ZipFile(path) as z:
-            items = json.loads(z.read("board.json").decode("utf-8")).get("items") or []
+            board = json.loads(z.read("board.json").decode("utf-8"))
+        items = board.get("items") or []
         pics = sum(1 for d in items if d.get("img"))
-        return pics, len(items) - pics
-    except (OSError, zipfile.BadZipFile, KeyError, ValueError):
+        poses = len((board.get("practice") or {}).get("poses") or [])
+        return pics, len(items) - pics, poses, len(board.get("docs") or [])
+    except (OSError, zipfile.BadZipFile, KeyError, ValueError, AttributeError, TypeError):
         return None
 
 
@@ -138,7 +160,7 @@ def list_library(extra=()):
         if counts is None:
             continue
         out.append({"path": str(p), "name": p.stem, "mtime": p.stat().st_mtime,
-                    "pictures": counts[0], "notes": counts[1]})
+                    "pictures": counts[0], "notes": counts[1], "poses": counts[2], "pdfs": counts[3]})
     out.sort(key=lambda d: d["mtime"], reverse=True)
     return out
 
@@ -146,11 +168,12 @@ def list_library(extra=()):
 # ----------------------------------------------------------------------------- opening
 
 class Loaded:
-    def __init__(self, items, view=None, missing=0, kind="refpad"):
+    def __init__(self, items, view=None, missing=0, kind="refpad", project=None):
         self.items = items
         self.view = view
         self.missing = missing
         self.kind = kind          # "refpad", "refpad-v1" or "bee"
+        self.project = project    # the board's practice list and PDFs; None = saved before RefPad 1.7.2
 
 
 def read_board(path: str) -> Loaded:
@@ -209,8 +232,25 @@ def _read_zip(path: str) -> Loaded:
                         pv.write_bytes(z.read(prev_arc))
                 done[arc] = name
             items.append(BoardItem.from_json(dict(d, img=done[arc])))
+        project = None
+        if isinstance(board.get("practice"), dict) or "docs" in board:
+            prac = dict(board.get("practice") or {})
+            poses = []
+            for v in prac.get("poses") or []:
+                if not isinstance(v, list) or len(v) < 2:
+                    continue
+                kind, ref = str(v[0]), str(v[1])
+                if kind == "img":
+                    if ref not in files:
+                        continue
+                    if ref not in done:
+                        done[ref] = _keep(os.path.basename(ref), z.read(ref))
+                    ref = done[ref]
+                poses.append([kind, ref] + list(v[2:3]))
+            prac["poses"] = poses
+            project = {"practice": prac, "docs": board.get("docs") if isinstance(board.get("docs"), list) else []}
     view = board.get("view")
-    return Loaded(items, view if isinstance(view, list) and len(view) == 3 else None, missing)
+    return Loaded(items, view if isinstance(view, list) and len(view) == 3 else None, missing, project=project)
 
 
 def _item_from(img: QImage, left: float, top: float, scale_px: float, rotation: float, flip: bool, gray: bool):

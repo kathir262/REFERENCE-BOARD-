@@ -61,7 +61,7 @@ class BoardGallery(
         DataManager.saveNow()
         DataManager.saveThumbnail()
         // Leaving a board that has pictures but no name yet: ask for one (Cancel keeps "Untitled board").
-        val wantName = askName && DataManager.restored && DataManager.boardName.isEmpty() && DataManager.items.isNotEmpty() &&
+        val wantName = askName && DataManager.restored && DataManager.boardName.isEmpty() && DataManager.hasContent &&
             askedNameFor != DataManager.boardId
         val (top, bottom) = insets()
         val v = FrameLayout(ctx).apply {
@@ -108,6 +108,7 @@ class BoardGallery(
                 startFresh()
                 hide()
                 DataManager.setMode(DataManager.MODE_PDF)
+                host.pickPdf(Importer.Target.VIEWER)   // a new board of its own: choose the PDF to read
             })
         }
         head.addView(pillButton(R.drawable.ic_folder, "Open file", primary = false) { host.openBoardFile() })
@@ -282,6 +283,8 @@ class BoardGallery(
         val parts = ArrayList<String>()
         parts += if (e.pictures == 1) "1 picture" else "${e.pictures} pictures"
         if (e.notes > 0) parts += if (e.notes == 1) "1 note" else "${e.notes} notes"
+        if (e.poses > 0) parts += if (e.poses == 1) "1 pose" else "${e.poses} poses"
+        if (e.pdfs > 0) parts += if (e.pdfs == 1) "1 PDF" else "${e.pdfs} PDFs"
         val now = System.currentTimeMillis()
         parts += if (now - e.edited < 60_000) "just now"
         else DateUtils.getRelativeTimeSpanString(e.edited, now, DateUtils.MINUTE_IN_MILLIS).toString()
@@ -374,7 +377,7 @@ class BoardGallery(
      * with one too, so pages or poses you send to the board go to a new board, not into the last one.
      */
     private fun startFresh() {
-        if (DataManager.items.isNotEmpty() || DataManager.boardName.isNotEmpty()) DataManager.replaceBoard(emptyList(), null, "")
+        if (DataManager.hasContent || DataManager.boardName.isNotEmpty()) DataManager.replaceBoard(emptyList(), null, "")
     }
 
     private fun showCardMenu(e: BoardLibrary.Entry, anchor: View) {

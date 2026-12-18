@@ -1386,7 +1386,7 @@ class MainWindow(QWidget):
 
     def _sync_title(self):
         st = self.state
-        unsaved = st.board_dirty and bool(st.items)
+        unsaved = st.board_dirty and st.has_content
         name = st.board_name + ("  •" if unsaved else "")
         if self.title.text() != name:
             self.title.setText(name)

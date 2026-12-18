@@ -330,6 +330,9 @@ object BoardFiles {
         val name = displayName(app, uri)
         DataManager.setStatus("Opening “$name”…")
         Storage.io.execute {
+            // A board file RefPad already knows keeps its own practice list and PDFs from the library.
+            val project = BoardLibrary.idForUri(uri.toString())?.let { BoardLibrary.readProject(it, inMemory) }
+                ?: BoardLibrary.Project.EMPTY
             val result = try {
                 read(app, uri, inMemory)
             } catch (e: BoardError) {
@@ -345,7 +348,7 @@ object BoardFiles {
                     var msg = "Opened “$name” · $n item${if (n == 1) "" else "s"}"
                     if (result.missing > 0) msg += " · ${result.missing} couldn't be read"
                     if (linked) {
-                        DataManager.replaceBoard(result.items, uri.toString(), name)
+                        DataManager.replaceBoard(result.items, uri.toString(), name, project = project)
                         remember(app, uri.toString(), name)
                     } else {
                         // RefPad can't save into this file: keep the name, and Save asks where to save a copy.

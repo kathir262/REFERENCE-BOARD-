@@ -34,7 +34,9 @@ object Storage {
         val boardDirty: Boolean,
         /** The board's id in the board library ("" in files saved before the library existed). */
         val boardId: String = "",
-        val boardEdited: Long = 0L
+        val boardEdited: Long = 0L,
+        /** Saved by 1.7.2 or later, where the practice list and PDFs belong to the board on screen. */
+        val perBoard: Boolean = false
     )
 
     private val main = Handler(Looper.getMainLooper())
@@ -86,33 +88,12 @@ object Storage {
         items: List<RefBoardItem>, practice: List<Pose>, practiceIndex: Int, docs: List<ViewerDoc>, mode: Int,
         boardUri: String?, boardName: String, boardDirty: Boolean, boardId: String, boardEdited: Long
     ): String {
-        val itemsJson = encodeItems(items)
-        val practiceJson = JSONArray()
-        for (p in practice) {
-            when (p) {
-                is Pose.Image -> practiceJson.put(JSONObject().put("t", "i").put("f", p.image.fileName))
-                is Pose.PdfPage -> practiceJson.put(JSONObject().put("t", "p").put("d", p.docId).put("p", p.page))
-            }
-        }
-        val docsJson = JSONArray()
-        for (d in docs) {
-            val aspects = JSONArray()
-            for (a in d.aspectList()) aspects.put((a * 10000).toInt() / 10000.0)
-            val j = JSONObject()
-                .put("d", d.docId)
-                .put("t", d.title)
-                .put("a", aspects)
-                .put("p", d.position.toDouble())
-            if (d.spread) j.put("sp", true)
-            if (d.bookmarks.isNotEmpty()) j.put("bm", JSONArray().apply { for (b in d.bookmarks) put(b) })
-            docsJson.put(j)
-        }
         return JSONObject()
-            .put("v", 2)
-            .put("items", itemsJson)
-            .put("practice", practiceJson)
+            .put("v", 3)   // 3: the practice list and PDFs belong to the board (1.7.2)
+            .put("items", encodeItems(items))
+            .put("practice", encodePractice(practice))
             .put("pi", practiceIndex)
-            .put("docs", docsJson)
+            .put("docs", encodeDocs(docs))
             .put("m", mode)
             .put("bu", boardUri ?: "")
             .put("bn", boardName)
@@ -120,6 +101,68 @@ object Storage {
             .put("bid", boardId)
             .put("be", boardEdited)
             .toString()
+    }
+
+    /** Practice poses, as stored in state.json and in the board library. */
+    fun encodePractice(practice: List<Pose>): JSONArray {
+        val a = JSONArray()
+        for (p in practice) {
+            when (p) {
+                is Pose.Image -> a.put(JSONObject().put("t", "i").put("f", p.image.fileName))
+                is Pose.PdfPage -> a.put(JSONObject().put("t", "p").put("d", p.docId).put("p", p.page))
+            }
+        }
+        return a
+    }
+
+    /** PDFs and their reading places, as stored in state.json and in the board library. */
+    fun encodeDocs(docs: List<ViewerDoc>): JSONArray {
+        val a = JSONArray()
+        for (d in docs) {
+            val aspects = JSONArray()
+            for (x in d.aspectList()) aspects.put((x * 10000).toInt() / 10000.0)
+            val j = JSONObject()
+                .put("d", d.docId)
+                .put("t", d.title)
+                .put("a", aspects)
+                .put("p", d.position.toDouble())
+            if (d.spread) j.put("sp", true)
+            if (d.bookmarks.isNotEmpty()) j.put("bm", JSONArray().apply { for (b in d.bookmarks) put(b) })
+            a.put(j)
+        }
+        return a
+    }
+
+    /** Poses from [a]; [image] finds a stored picture, [pdfOk] says whether a stored PDF is still there. */
+    fun decodePractice(a: JSONArray, image: (String) -> RefImage?, pdfOk: (String) -> Boolean): List<Pose> {
+        val poses = ArrayList<Pose>()
+        for (i in 0 until a.length()) {
+            val j = a.optJSONObject(i) ?: continue
+            when (j.optString("t")) {
+                "i" -> image(j.optString("f"))?.let { poses.add(Pose.Image(it)) }
+                "p" -> {
+                    val doc = j.optString("d")
+                    if (pdfOk(doc)) poses.add(Pose.PdfPage(doc, j.optInt("p")))
+                }
+            }
+        }
+        return poses
+    }
+
+    fun decodeDocs(a: JSONArray, pdfOk: (String) -> Boolean): List<ViewerDoc> {
+        val docs = ArrayList<ViewerDoc>()
+        for (i in 0 until a.length()) {
+            val j = a.optJSONObject(i) ?: continue
+            val id = j.optString("d")
+            if (!pdfOk(id)) continue
+            val asp = j.optJSONArray("a") ?: continue
+            val aspects = FloatArray(asp.length()) { asp.optDouble(it, 1.414).toFloat() }
+            if (aspects.isEmpty()) continue
+            val marks = java.util.TreeSet<Int>()
+            j.optJSONArray("bm")?.let { b -> for (k in 0 until b.length()) b.optInt(k, -1).takeIf { it in aspects.indices }?.let { marks.add(it) } }
+            docs.add(ViewerDoc(id, j.optString("t", "PDF"), aspects, j.optDouble("p", 0.0).toFloat(), j.optBoolean("sp", false), marks))
+        }
+        return docs
     }
 
     /** The board's pictures and notes, as stored in state.json and in the board library. */
@@ -189,7 +232,7 @@ object Storage {
     private fun load(): State? {
         tmpDir.deleteRecursively()
         if (!stateFile.exists()) {
-            deleteUnused(BoardLibrary.imagesUsed(), emptySet())
+            deleteUnused(BoardLibrary.imagesUsed(), BoardLibrary.pdfsUsed())
             return null
         }
         val json = JSONObject(stateFile.readText())
@@ -205,40 +248,17 @@ object Storage {
 
         val items = decodeItems(json.optJSONArray("items") ?: JSONArray(), ::image)
 
-        val poses = ArrayList<Pose>()
         val pdfExists = HashMap<String, Boolean>()
-        val practiceJson = json.optJSONArray("practice") ?: JSONArray()
-        for (i in 0 until practiceJson.length()) {
-            val j = practiceJson.optJSONObject(i) ?: continue
-            when (j.optString("t")) {
-                "i" -> image(j.optString("f"))?.let { poses.add(Pose.Image(it)) }
-                "p" -> {
-                    val doc = j.optString("d")
-                    if (pdfExists.getOrPut(doc) { pdfFile(doc).exists() }) poses.add(Pose.PdfPage(doc, j.optInt("p")))
-                }
-            }
-        }
+        val pdfOk = { id: String -> pdfExists.getOrPut(id) { pdfFile(id).exists() } }
+        val poses = decodePractice(json.optJSONArray("practice") ?: JSONArray(), ::image, pdfOk)
+        val docs = decodeDocs(json.optJSONArray("docs") ?: JSONArray(), pdfOk)
 
-        val docs = ArrayList<ViewerDoc>()
-        val docsJson = json.optJSONArray("docs") ?: JSONArray()
-        for (i in 0 until docsJson.length()) {
-            val j = docsJson.optJSONObject(i) ?: continue
-            val id = j.optString("d")
-            if (!pdfExists.getOrPut(id) { pdfFile(id).exists() }) continue
-            val a = j.optJSONArray("a") ?: continue
-            val aspects = FloatArray(a.length()) { a.optDouble(it, 1.414).toFloat() }
-            if (aspects.isEmpty()) continue
-            val marks = java.util.TreeSet<Int>()
-            j.optJSONArray("bm")?.let { b -> for (k in 0 until b.length()) b.optInt(k, -1).takeIf { it in aspects.indices }?.let { marks.add(it) } }
-            docs.add(ViewerDoc(id, j.optString("t", "PDF"), aspects, j.optDouble("p", 0.0).toFloat(), j.optBoolean("sp", false), marks))
-        }
-
-        // Pictures of the other boards in the library stay too.
-        deleteUnused(images.keys + BoardLibrary.imagesUsed(), pdfExists.filterValues { it }.keys)
+        // Pictures and PDFs of the other boards in the library stay too.
+        deleteUnused(images.keys + BoardLibrary.imagesUsed(), pdfExists.filterValues { it }.keys + BoardLibrary.pdfsUsed())
         return State(
             items, poses, json.optInt("pi", 0), docs, json.optInt("m", DataManager.MODE_BOARD),
             json.optString("bu").ifEmpty { null }, json.optString("bn", ""), json.optBoolean("bd", false),
-            json.optString("bid", ""), json.optLong("be", 0L)
+            json.optString("bid", ""), json.optLong("be", 0L), json.optInt("v", 1) >= 3
         )
     }
 

@@ -121,12 +121,38 @@ object DataManager {
         PracticeHistory.init(context.applicationContext)
         Storage.loadAsync { state ->
             if (state != null) {
+                // Before 1.7.2 every board shared one practice list and one PDF list. If a new, empty board was
+                // showing, they go back to the board used last; otherwise they stay with the board showing.
+                val legacy = !state.perBoard && state.items.isEmpty() && state.boardName.isEmpty() &&
+                    (state.practice.isNotEmpty() || state.docs.isNotEmpty())
+                if (legacy) {
+                    val pj = Storage.encodePractice(state.practice)
+                    val dj = Storage.encodeDocs(state.docs)
+                    val pi = state.practiceIndex
+                    val current = state.boardId
+                    val oldPractice = state.practice
+                    val oldDocs = state.docs
+                    BoardLibrary.list { all ->
+                        val owner = all.firstOrNull { it.id != current }
+                        if (owner != null) BoardLibrary.giveLegacy(owner.id, pj, pi, dj)
+                        else if (practice.isEmpty() && docs.isEmpty()) {   // no other board: they stay here
+                            practice.addAll(oldPractice)
+                            practiceIndex = pi.coerceIn(0, max(0, practice.size - 1))
+                            docs.addAll(oldDocs)
+                            each { it.onPracticeChanged() }
+                            each { it.onDocsChanged() }
+                            scheduleSave()
+                        }
+                    }
+                }
                 val hadPractice = practice.isNotEmpty()
                 items.addAll(0, state.items)
-                practice.addAll(0, state.practice)
-                practiceIndex = if (hadPractice) practiceIndex + state.practice.size
-                else state.practiceIndex.coerceIn(0, max(0, practice.size - 1))
-                for (d in state.docs) if (docs.none { it.docId == d.docId }) docs.add(d)
+                if (!legacy) {
+                    practice.addAll(0, state.practice)
+                    practiceIndex = if (hadPractice) practiceIndex + state.practice.size
+                    else state.practiceIndex.coerceIn(0, max(0, practice.size - 1))
+                    for (d in state.docs) if (docs.none { it.docId == d.docId }) docs.add(d)
+                }
                 // A board file RefPad may no longer write to (permission gone) becomes unsaved again, keeping its name.
                 val kept = state.boardUri?.takeIf { hasWriteAccess(context, it) }
                 boardUri = kept
@@ -344,6 +370,11 @@ object DataManager {
         scheduleSave()
     }
 
+    /** The board's practice list or PDFs changed: it is kept in the library (and the gallery shows it). */
+    private fun projectChanged() {
+        boardEdited = System.currentTimeMillis()
+    }
+
     private fun markDirty() {
         boardVersion++
         boardEdited = System.currentTimeMillis()
@@ -378,7 +409,7 @@ object DataManager {
      */
     fun replaceBoard(
         newItems: List<RefBoardItem>, uri: String?, name: String, dirty: Boolean = false,
-        id: String? = null, edited: Long = 0L
+        id: String? = null, edited: Long = 0L, project: BoardLibrary.Project = BoardLibrary.Project.EMPTY
     ) {
         if (restored) {
             saveNow()
@@ -395,11 +426,25 @@ object DataManager {
         boardName = name
         boardDirty = dirty
         boardVersion++
+        // The board's own practice list and PDFs (a new board has none).
+        practice.clear()
+        practice.addAll(project.practice)
+        practiceIndex = project.index.coerceIn(0, max(0, practice.size - 1))
+        practiceFlipped = false
+        PracticeTimer.pause()
+        PracticeTimer.listChanged()
+        docs.clear()
+        docs.addAll(project.docs)
         each { it.onBoardChanged() }
         each { it.onBoardFileChanged() }
+        each { it.onPracticeChanged() }
+        each { it.onDocsChanged() }
         requestFit()
         scheduleSave()
     }
+
+    /** Anything worth keeping: pictures, notes, drawings, practice poses or PDFs. */
+    val hasContent: Boolean get() = items.isNotEmpty() || practice.isNotEmpty() || docs.isNotEmpty()
 
     private fun hasWriteAccess(context: Context, uri: String): Boolean = try {
         context.contentResolver.persistedUriPermissions.any { it.uri.toString() == uri && it.isWritePermission }
@@ -475,6 +520,7 @@ object DataManager {
         if (poses.isEmpty()) return
         val firstNew = practice.size
         practice.addAll(poses)
+        projectChanged()
         if (jumpToFirst || firstNew == 0) {
             setIndex(firstNew)
         } else {
@@ -489,6 +535,7 @@ object DataManager {
         if (pictures.isEmpty()) return false
         practice.clear()
         pictures.mapTo(practice) { Pose.Image(it) }
+        projectChanged()
         setIndex(0)
         return true
     }
@@ -496,6 +543,7 @@ object DataManager {
     fun clearPractice() {
         practice.clear()
         practiceIndex = 0
+        projectChanged()
         PracticeTimer.listChanged()
         each { it.onPracticeChanged() }
         scheduleSave()
@@ -546,6 +594,7 @@ object DataManager {
         } else {
             val firstNew = practice.size
             practice.addAll((0 until doc.pageCount).map { Pose.PdfPage(doc.docId, it) })
+            projectChanged()
             setIndex(firstNew + startPage.coerceIn(0, doc.pageCount - 1))
         }
         setMode(MODE_PRACTICE)
@@ -564,6 +613,7 @@ object DataManager {
             docs.add(0, doc)
             while (docs.size > MAX_RECENT_DOCS) docs.removeAt(docs.size - 1)
         }
+        projectChanged()
         each { it.onDocsChanged() }
         setMode(MODE_PDF)
         scheduleSave()
@@ -571,6 +621,7 @@ object DataManager {
 
     fun removeDoc(doc: ViewerDoc) {
         if (!docs.remove(doc)) return
+        projectChanged()
         each { it.onDocsChanged() }
         scheduleSave()
     }
@@ -611,17 +662,18 @@ object DataManager {
         main.removeCallbacks(saveRunnable)
         if (!restored) return // never overwrite the saved board before it has been read back
         Storage.saveAsync(Storage.encode(items, practice, practiceIndex, docs, mode, boardUri, boardName, boardDirty, boardId, boardEdited))
-        // The board library keeps every board that has something on it or a name.
-        if (items.isNotEmpty() || boardName.isNotEmpty()) {
-            BoardLibrary.write(boardId, BoardLibrary.encode(boardName, boardUri, boardEdited, items), boardUri)
+        // The board library keeps every board that has something on it (or its practice list or PDFs) or a name.
+        if (hasContent || boardName.isNotEmpty()) {
+            BoardLibrary.write(boardId, BoardLibrary.encode(boardName, boardUri, boardEdited, items, practice, practiceIndex, docs), boardUri)
         }
     }
 
     /** Redraws the gallery preview of the board on screen (when leaving it). */
     fun saveThumbnail() {
         if (!restored || boardId.isEmpty()) return
-        if (items.isEmpty() && boardName.isEmpty()) return
-        BoardLibrary.writeThumb(boardId, items.map { it.snapshot() }, background)
+        if (!hasContent && boardName.isEmpty()) return
+        val pose = if (items.isEmpty()) practice.firstNotNullOfOrNull { (it as? Pose.Image)?.image?.bitmap } else null
+        BoardLibrary.writeThumb(boardId, items.map { it.snapshot() }, background, pose)
     }
 
     /** Pictures in memory right now (shared with a board that is being opened instead of loading them twice). */
@@ -652,7 +704,7 @@ object DataManager {
             }
             val ctx = appContext
             val uri = loaded.uri?.takeIf { ctx == null || hasWriteAccess(ctx, it) }
-            replaceBoard(loaded.items, uri, loaded.name, id = id, edited = loaded.edited)
+            replaceBoard(loaded.items, uri, loaded.name, id = id, edited = loaded.edited, project = loaded.project)
             setMode(MODE_BOARD)
             if (loaded.missing > 0) toast("${loaded.missing} picture${if (loaded.missing == 1) "" else "s"} of this board couldn't be found")
             done?.invoke(true)
@@ -670,6 +722,8 @@ object DataManager {
             val next = all.firstOrNull { it.id != id }
             // Show the next board without first saving the deleted one back into the library.
             items.clear()
+            practice.clear()
+            docs.clear()
             boardName = ""
             BoardLibrary.remove(id)
             if (next != null) openFromLibrary(next.id) { done() } else {
