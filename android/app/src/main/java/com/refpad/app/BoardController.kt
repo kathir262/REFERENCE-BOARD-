@@ -39,6 +39,9 @@ class BoardController(
         fun toast(text: String)
         /** Lets the user pick a .refpad board file; the screen then calls [openBoard]. */
         fun openBoardFile()
+
+        /** Opens Settings (from the boards screen). */
+        fun openSettings() {}
         /** Lets the user choose where to save the board ("Save as"); the screen then calls BoardFiles.created. */
         fun createBoardFile(suggestedName: String)
         /** Asks for a line of text (for example page numbers), or several lines with [multiLine]. */

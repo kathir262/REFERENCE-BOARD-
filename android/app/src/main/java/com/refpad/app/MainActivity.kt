@@ -107,6 +107,7 @@ class MainActivity : Activity(), BoardController.Host {
         val boardOn = Modes.isOn(this, DataManager.MODE_BOARD)
         findViewById<View>(R.id.btn_gallery)?.visibility = if (boardOn) View.VISIBLE else View.GONE
         if (!boardOn && gallery.isShowing) gallery.hide()
+        else if (gallery.isShowing) gallery.rebuild() // Settings may have turned Practice or PDF off
         updateBackHandling()
         PracticeTimer.hostShown()
         // Website version only: a newer RefPad on GitHub is offered at most once a day.
@@ -297,6 +298,8 @@ class MainActivity : Activity(), BoardController.Host {
     }
 
     override fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+
+    override fun openSettings() = startActivity(Intent(this, SettingsActivity::class.java))
 
     override fun openBoardFile() {
         Pickers.launch(this, Pickers.openBoard(), null, REQ_OPEN_BOARD)

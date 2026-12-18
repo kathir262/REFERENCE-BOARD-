@@ -137,7 +137,9 @@ class BoardGallery(QWidget):
         self.btn_practice = self._pill("timer", "Practice", lambda: self.start_fresh(PRACTICE))
         self.btn_pdf = self._pill("pdf", "PDF", lambda: self.start_fresh(PDF))
         self.btn_open = self._pill("folder", "Open file", self.open_file)
-        for b in (self.btn_practice, self.btn_pdf, self.btn_open):
+        self.btn_settings = self._pill("settings", "Settings", self.open_settings)
+        self.btn_settings.setToolTip("Settings (Ctrl+,)")
+        for b in (self.btn_practice, self.btn_pdf, self.btn_open, self.btn_settings):
             head.addWidget(b)
         lay.addLayout(head)
         self.scroll = QScrollArea(objectName="GalleryScroll")
@@ -243,6 +245,13 @@ class BoardGallery(QWidget):
         PDFs from other boards (the last board stays in the gallery). PDF asks for the PDF to read straight away."""
         self.hide()
         self.win.files.new_board(mode, then=(lambda: self.win.pick_pdf(PDF)) if mode == PDF else None)
+
+    def open_settings(self):
+        """Settings from the boards screen; a mode turned off there leaves this screen too."""
+        self.win.show_settings()
+        self.btn_practice.setVisible(mode_on(PRACTICE))
+        self.btn_pdf.setVisible(mode_on(PDF))
+        self.refresh()
 
     def open_file(self):
         folder = boards.default_folder()

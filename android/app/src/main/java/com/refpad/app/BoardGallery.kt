@@ -112,6 +112,12 @@ class BoardGallery(
             })
         }
         head.addView(pillButton(R.drawable.ic_folder, "Open file", primary = false) { host.openBoardFile() })
+        // Settings: a labelled button on a tablet, just the gear on a narrow phone screen.
+        if (ctx.resources.configuration.screenWidthDp >= 600) {
+            head.addView(pillButton(R.drawable.ic_settings, "Settings", primary = false) { host.openSettings() })
+        } else {
+            head.addView(iconButton(R.drawable.ic_settings, "Settings") { host.openSettings() })
+        }
         column.addView(head)
 
         val g = GridLayout(ctx).apply { useDefaultMargins = false }
@@ -149,6 +155,13 @@ class BoardGallery(
         grid = null
         token++
         onShowingChanged?.invoke(false)
+    }
+
+    /** Builds the screen again (after Settings: its buttons follow the modes that are on). */
+    fun rebuild() {
+        if (view == null) return
+        hide()
+        show(askName = false)
     }
 
     /** Lists the boards again (after a rename, delete, copy or a newly opened file). */
