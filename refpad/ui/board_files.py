@@ -8,6 +8,7 @@ it, after RefPad asks for its name.
 """
 import dataclasses
 import os
+import shutil
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
@@ -209,6 +210,26 @@ class BoardFiles:
             return go()   # already an empty, unnamed board
         self._before_switch(go)
 
+    def duplicate_board(self):
+        """A copy of the board on screen (saved first, so it has the newest changes); the copy opens."""
+        st = self.state
+        if not st.has_content:
+            return
+
+        def go():
+            src = st.board_path
+            if not src or not os.path.exists(src):
+                return st.notify("Couldn't copy this board")
+            target = self.unique_path(Path(src).stem + " copy")
+            try:
+                shutil.copy2(src, target)
+                os.utime(target, None)   # newest first in the gallery
+            except OSError:
+                return st.notify("Couldn't copy this board")
+            self.open(target)
+            st.notify(f"Now showing the copy, “{Path(target).stem}”")
+        self._before_switch(go)
+
     # ------------------------------------------------------------------ naming
 
     @property
@@ -331,6 +352,7 @@ class BoardFiles:
             item(m, "All boards", "grid", self.win.show_gallery, shortcut="Ctrl+B")
         item(m, "Rename board…" if self.has_name else "Name this board…", "note", self.rename, shortcut="F2")
         item(m, "New board", "add", self.new_board, shortcut="Ctrl+N")
+        item(m, "Duplicate board", "copy", self.duplicate_board, enabled=st.has_content)
         item(m, "Open a board file…", "folder", self.open_dialog, shortcut="Ctrl+O")
         if short:
             return

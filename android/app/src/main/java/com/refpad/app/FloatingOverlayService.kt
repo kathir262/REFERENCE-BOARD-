@@ -345,8 +345,8 @@ class FloatingOverlayService : Service(), BoardController.Host {
     override fun createBoardFile(suggestedName: String) =
         launchPicker(PickerActivity.CREATE_BOARD, Importer.Target.BOARD, suggestedName)
 
-    override fun askText(title: String, hint: String, initial: String, multiLine: Boolean, onOk: (String) -> Unit) =
-        Pickers.askText(this, overlay = true, title = title, hint = hint, initial = initial, multiLine = multiLine, onOk = onOk)
+    override fun askText(title: String, hint: String, initial: String, multiLine: Boolean, onClosed: (() -> Unit)?, onOk: (String) -> Unit) =
+        Pickers.askText(this, overlay = true, title = title, hint = hint, initial = initial, multiLine = multiLine, onClosed = onClosed, onOk = onOk)
 
     override fun createExportFile(suggestedName: String) =
         launchPicker(PickerActivity.EXPORT_PNG, Importer.Target.BOARD, suggestedName)

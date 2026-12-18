@@ -6,4 +6,7 @@
     <dimen name="seg_gap">6dp</dimen>
     <dimen name="seg_margin_start">4dp</dimen>
     <dimen name="empty_card_width">330dp</dimen>
+    <!-- Bottom toolbar: Prev, Play, Next, More and Hide must fit a phone held upright -->
+    <dimen name="tool_min_width">56dp</dimen>
+    <dimen name="play_margin">4dp</dimen>
 </resources>

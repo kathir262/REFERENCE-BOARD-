@@ -5,4 +5,6 @@
     <dimen name="seg_gap">10dp</dimen>
     <dimen name="seg_margin_start">22dp</dimen>
     <dimen name="empty_card_width">400dp</dimen>
+    <dimen name="tool_min_width">64dp</dimen>
+    <dimen name="play_margin">8dp</dimen>
 </resources>

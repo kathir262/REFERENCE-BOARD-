@@ -45,7 +45,7 @@ class BoardController(
         /** Lets the user choose where to save the board ("Save as"); the screen then calls BoardFiles.created. */
         fun createBoardFile(suggestedName: String)
         /** Asks for a line of text (for example page numbers), or several lines with [multiLine]. */
-        fun askText(title: String, hint: String, initial: String, multiLine: Boolean = false, onOk: (String) -> Unit)
+        fun askText(title: String, hint: String, initial: String, multiLine: Boolean = false, onClosed: (() -> Unit)? = null, onOk: (String) -> Unit)
         /** Lets the user choose where to save the board as a PNG picture; the screen then calls BoardExport.export. */
         fun createExportFile(suggestedName: String)
         /** Shows the practice history (poses, minutes, streak). */
@@ -1457,6 +1457,7 @@ class BoardController(
         rows += Header(DataManager.boardTitle)
         if (host.hasGallery) rows += Item("All boards", R.drawable.ic_grid) { host.showGallery() }
         rows += Item("New board", R.drawable.ic_add) { newBoard() }
+        rows += Item("Duplicate board", R.drawable.ic_copy, enabled = DataManager.hasContent) { duplicateBoard() }
         // Phones hide the board name (which has rename, copy and files): offer those here instead.
         if (tvTitle == null || !tvTitle.isShown) {
             rows += Item("Rename, copy, files…", R.drawable.ic_history) { main.post { menu.show(x, y, boardFileRows()) } }
@@ -1696,7 +1697,7 @@ class BoardController(
         if (host.hasGallery) rows += Item("All boards", R.drawable.ic_grid) { host.showGallery() }
         rows += Item(if (DataManager.boardName.isEmpty()) "Name this board…" else "Rename board…", R.drawable.ic_note) { askBoardName(rename = true) }
         rows += Item("New board", R.drawable.ic_add) { newBoard() }
-        rows += Item("Duplicate board", R.drawable.ic_copy, enabled = hasItems) { duplicateBoard() }
+        rows += Item("Duplicate board", R.drawable.ic_copy, enabled = DataManager.hasContent) { duplicateBoard() }
         rows += Item("Save as a .refpad file…", R.drawable.ic_export, enabled = hasItems) { host.createBoardFile(DataManager.boardTitle) }
         rows += Item("Open a .refpad file…", R.drawable.ic_folder) { host.openBoardFile() }
         return rows

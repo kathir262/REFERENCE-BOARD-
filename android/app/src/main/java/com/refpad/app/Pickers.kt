@@ -59,7 +59,7 @@ object Pickers {
     /** A one-line text box, or a few lines with [multiLine] (works from the floating window too). */
     fun askText(
         context: android.content.Context, overlay: Boolean, title: String, hint: String, initial: String,
-        multiLine: Boolean = false, onOk: (String) -> Unit
+        multiLine: Boolean = false, onClosed: (() -> Unit)? = null, onOk: (String) -> Unit
     ) {
         val ctx = android.view.ContextThemeWrapper(context, android.R.style.Theme_DeviceDefault_Dialog_Alert)
         val pad = (20 * context.resources.displayMetrics.density).toInt()
@@ -89,6 +89,7 @@ object Pickers {
             .setView(box)
             .setPositiveButton("OK") { _, _ -> onOk(input.text.toString()) }
             .setNegativeButton("Cancel", null)
+            .setOnDismissListener { onClosed?.invoke() }   // after OK or Cancel
             .create()
         if (overlay) {
             dialog.window?.setType(

@@ -3,17 +3,21 @@ package com.refpad.app
 import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
@@ -48,6 +52,61 @@ class MainActivity : Activity(), BoardController.Host {
      * the wordmark and the + button go (adding is in the bottom toolbar and the menus),
      * and the practice timer moves to its own pill just under the bar.
      */
+    /**
+     * A phone held upright gives the top bar about 310dp: Board, Practice and PDF at their full width
+     * would push the ⋮ button off the end. Upright they share what the icons leave (equal widths, the
+     * text shrinks a little if it must); sideways they keep their own width. Runs again when the phone turns.
+     */
+    private fun fitTopBar() {
+        if (!isPhone) return
+        val d = resources.displayMetrics.density
+        fun dp(v: Float) = (v * d).toInt()
+        val upright = resources.configuration.screenWidthDp < 600
+        val bar = findViewById<LinearLayout>(R.id.top_bar) ?: return
+        bar.setPaddingRelative(dp(if (upright) 12f else 18f), 0, dp(if (upright) 4f else 8f), 0)
+        val segs = findViewById<View>(R.id.seg_board).parent as LinearLayout
+        val spacer = bar.getChildAt(bar.indexOfChild(segs) + 1)
+        segs.layoutParams = LinearLayout.LayoutParams(
+            if (upright) 0 else ViewGroup.LayoutParams.WRAP_CONTENT, dp(42f), if (upright) 1f else 0f
+        ).apply {
+            marginStart = if (upright) dp(2f) else resources.getDimensionPixelSize(R.dimen.seg_margin_start)
+            marginEnd = if (upright) dp(4f) else 0
+        }
+        spacer?.visibility = if (upright) View.GONE else View.VISIBLE
+        val gap = resources.getDimensionPixelSize(R.dimen.seg_gap)
+        val pad = if (upright) dp(4f) else resources.getDimensionPixelSize(R.dimen.seg_padding)
+        for ((i, id) in listOf(R.id.seg_board, R.id.seg_practice, R.id.seg_pdf).withIndex()) {
+            val t = findViewById<TextView>(id)
+            t.layoutParams = LinearLayout.LayoutParams(
+                if (upright) 0 else ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, if (upright) 1f else 0f
+            ).apply { if (i > 0) marginStart = if (upright) dp(4f) else gap }
+            t.minWidth = 0
+            t.minimumWidth = 0
+            t.setPaddingRelative(pad, 0, pad, 0)
+            // Text only shrinks to fit with maxLines (singleLine stops it); sideways it is singleLine again.
+            t.isSingleLine = !upright
+            if (upright) {
+                t.maxLines = 1
+                t.ellipsize = null
+            }
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (upright) {
+                    fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics).toInt()
+                    t.setAutoSizeTextTypeUniformWithConfiguration(sp(10f), sp(13.5f), 1, TypedValue.COMPLEX_UNIT_PX)
+                } else {
+                    t.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE)
+                    t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                }
+            }
+        }
+        bar.requestLayout()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        fitTopBar()
+    }
+
     private fun adaptForPhone(root: FrameLayout) {
         findViewById<View>(R.id.tv_app_title).visibility = View.GONE
         findViewById<View>(R.id.btn_add).visibility = View.GONE
@@ -71,6 +130,7 @@ class MainActivity : Activity(), BoardController.Host {
         savedInstanceState?.getString("target")?.let { pendingTarget = Importer.Target.valueOf(it) }
         val root = findViewById<FrameLayout>(R.id.main_root)
         if (isPhone) adaptForPhone(root)
+        fitTopBar()
         controller = BoardController(root, root, compact = false, host = this)
         gallery = BoardGallery(root, controller, this) { startFloating() }
         gallery.onShowingChanged = { updateBackHandling() }
@@ -199,8 +259,9 @@ class MainActivity : Activity(), BoardController.Host {
                 @Suppress("DEPRECATION")
                 listOf(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
             }
+            val barSide = if (isPhone && resources.configuration.screenWidthDp < 600) dp(8) else dp(12) // upright phone: every dp counts
             (topBar.layoutParams as FrameLayout.LayoutParams).apply {
-                topMargin = dp(10) + t; leftMargin = dp(12) + l; rightMargin = dp(12) + r
+                topMargin = dp(10) + t; leftMargin = barSide + l; rightMargin = barSide + r
             }
             val side = controller.toolbarSide
             (toolbar.layoutParams as FrameLayout.LayoutParams).apply {
@@ -309,8 +370,8 @@ class MainActivity : Activity(), BoardController.Host {
         if (!Pickers.launch(this, Pickers.createBoard(suggestedName), null, REQ_CREATE_BOARD)) BoardFiles.afterSaveAs = null
     }
 
-    override fun askText(title: String, hint: String, initial: String, multiLine: Boolean, onOk: (String) -> Unit) =
-        Pickers.askText(this, overlay = false, title = title, hint = hint, initial = initial, multiLine = multiLine, onOk = onOk)
+    override fun askText(title: String, hint: String, initial: String, multiLine: Boolean, onClosed: (() -> Unit)?, onOk: (String) -> Unit) =
+        Pickers.askText(this, overlay = false, title = title, hint = hint, initial = initial, multiLine = multiLine, onClosed = onClosed, onOk = onOk)
 
     override fun createExportFile(suggestedName: String) {
         Pickers.launch(this, Pickers.createPng(suggestedName), null, REQ_EXPORT)

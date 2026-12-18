@@ -9,10 +9,10 @@ import shutil
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QFile, QPoint, Qt
+from PySide6.QtCore import QFile, QPoint, QSize, Qt, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QMessageBox,
-                               QPushButton, QScrollArea, QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget)
 
 from refpad.core import boards, images
 from refpad.core.store import BOARD, PDF, PRACTICE
@@ -59,10 +59,22 @@ class Card(QFrame):
         self.pic.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.pic.setText("No preview yet")
         lay.addWidget(self.pic)
+        # The board's menu (also on right-click): Rename, Duplicate, Show in folder, Delete…
+        more = QToolButton(self.pic, objectName="CardMore")
+        more.setIcon(theme.icon("more", theme.TEXT))
+        more.setIconSize(QSize(18, 18))
+        more.setFixedSize(32, 32)
+        more.setCursor(Qt.CursorShape.PointingHandCursor)
+        more.setToolTip("Rename, duplicate, delete…")
+        more.setStyleSheet(f"QToolButton#CardMore {{ background: rgba(14,14,16,215); border: 1px solid {theme.STROKE};"
+                           f" border-radius: 16px; }} QToolButton#CardMore:hover {{ background: {theme.RAISED}; }}")
+        more.move(pw - 32 - 6, 6)
+        more.clicked.connect(lambda: gallery.card_menu(entry, more.mapToGlobal(QPoint(0, more.height() + 2))))
+        self.more = more
         name = QLabel(entry["name"], objectName="CardName")
         name.setContentsMargins(4, 8, 4, 0)
         lay.addWidget(name)
-        parts = [f"{entry['pictures']} picture{'s' if entry['pictures'] != 1 else ''}"]
+        parts = [f"{entry['pictures']} picture{'s' if entry['pictures'] != 1 else ''}"] if entry["pictures"] else []
         if entry["notes"]:
             parts.append(f"{entry['notes']} note{'s' if entry['notes'] != 1 else ''}")
         if entry.get("poses"):
@@ -128,12 +140,7 @@ class BoardGallery(QWidget):
         lay.setContentsMargins(34, 26, 34, 0)
         lay.setSpacing(18)
         head = QHBoxLayout()
-        titles = QVBoxLayout()
-        titles.setSpacing(2)
-        titles.addWidget(QLabel("Your boards", objectName="GalleryTitle"))
-        self.sub = QLabel("", objectName="Muted")
-        titles.addWidget(self.sub)
-        head.addLayout(titles, 1)
+        head.addWidget(QLabel("Your boards", objectName="GalleryTitle"), 1)
         self.btn_practice = self._pill("timer", "Practice", lambda: self.start_fresh(PRACTICE))
         self.btn_pdf = self._pill("pdf", "PDF", lambda: self.start_fresh(PDF))
         self.btn_open = self._pill("folder", "Open file", self.open_file)
@@ -145,6 +152,7 @@ class BoardGallery(QWidget):
         self.scroll = QScrollArea(objectName="GalleryScroll")
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)   # cards always fit the width
         self.body = QWidget(objectName="GalleryBody")
         self.grid = QGridLayout(self.body)
         self.grid.setContentsMargins(0, 0, 0, 30)
@@ -155,7 +163,29 @@ class BoardGallery(QWidget):
         self._entries = []
         self._token = 0
         self._columns = 0
+        self._card_w = 0
+        # A bar at the bottom for a few seconds ("… saved automatically", "Copied as …").
+        self.bar = QLabel(self, objectName="GalleryBar")
+        self.bar.setStyleSheet(f"QLabel#GalleryBar {{ background: {theme.RAISED}; color: {theme.TEXT};"
+                               f" border: 1px solid {theme.STROKE}; border-radius: 20px; padding: 10px 20px;"
+                               f" font-size: 14px; }}")
+        self.bar.hide()
+        self._bar_token = 0
         self.hide()
+
+    def show_bar(self, text: str):
+        """Shows `text` at the bottom of the boards screen for 3 seconds."""
+        self.bar.setText(f"<span style='color:{theme.ACCENT}'>✓</span>&nbsp;&nbsp;{text}")
+        self.bar.adjustSize()
+        self._place_bar()
+        self.bar.show()
+        self.bar.raise_()
+        self._bar_token += 1
+        token = self._bar_token
+        QTimer.singleShot(3000, lambda: token == self._bar_token and self.bar.hide())
+
+    def _place_bar(self):
+        self.bar.move((self.width() - self.bar.width()) // 2, self.height() - self.bar.height() - 28)
 
     def _pill(self, icon: str, text: str, fn) -> QPushButton:
         b = QPushButton(theme.icon(icon, theme.TEXT), "  " + text)
@@ -170,7 +200,14 @@ class BoardGallery(QWidget):
         """Keeps the board on screen (saved, named if it has pictures), then shows the gallery."""
         if self.isVisible():
             return self.refresh()
-        self.win.files._before_switch(self._show_now)
+        st = self.win.state
+        left = st.has_content   # the board you leave is saved (and named, if RefPad asks): say so
+
+        def then():
+            self._show_now()
+            if left:
+                self.show_bar(f"“{st.board_name}” saved automatically")
+        self.win.files._before_switch(then)
 
     def _show_now(self):
         self.btn_practice.setVisible(mode_on(PRACTICE))
@@ -197,10 +234,11 @@ class BoardGallery(QWidget):
             w = self.grid.takeAt(0).widget()
             if w is not None:
                 w.deleteLater()
-        avail = max(300, self.scroll.viewport().width())
+        avail = self._avail()
         cols = max(2, (avail + GAP) // (CARD_W + GAP))
         width = (avail - GAP * (cols - 1)) // cols
         self._columns = cols
+        self._card_w = width
         height = 10 + round((width - 20) * 0.66) + 78
         self.grid.addWidget(NewCard(self, width, height), 0, 0)
         cards = []
@@ -209,10 +247,6 @@ class BoardGallery(QWidget):
             c.setMinimumHeight(height)
             self.grid.addWidget(c, i // cols, i % cols)
             cards.append(c)
-        n = len(self._entries)
-        self.sub.setText(f"{n} board{'s' if n != 1 else ''} in Documents\\RefPad Boards · each saves itself · "
-                         "right-click a board for more" if n else
-                         "Make a board for each project, for example one mood board per manga series. Each one saves itself.")
         token = self._token
         for c in cards:
             path = c.entry["path"]
@@ -221,10 +255,19 @@ class BoardGallery(QWidget):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        if self.bar.isVisible():
+            self._place_bar()
         if self._entries is not None and self.isVisible():
-            avail = max(300, self.scroll.viewport().width())
-            if max(2, (avail + GAP) // (CARD_W + GAP)) != self._columns:
+            avail = self._avail()
+            too_wide = self._columns * self._card_w + GAP * (self._columns - 1) > avail
+            if max(2, (avail + GAP) // (CARD_W + GAP)) != self._columns or too_wide:
                 self._layout_cards()
+
+    def _avail(self) -> int:
+        """Width for the cards, leaving room for the scroll bar that many boards bring (or the right column
+        would be cut off when it appears)."""
+        sb = self.scroll.verticalScrollBar()
+        return max(300, self.scroll.viewport().width() - (0 if sb.isVisible() else sb.sizeHint().width()))
 
     # ------------------------------------------------------------------ actions
 
@@ -287,11 +330,11 @@ class BoardGallery(QWidget):
             return
         new = str(Path(e["path"]).with_name(name + boards.EXT))
         if os.path.exists(new) and os.path.normcase(new) != os.path.normcase(e["path"]):
-            return self.win.state.notify(f"There is already a board called “{name}” there")
+            return self.show_bar(f"There is already a board called “{name}” there")
         try:
             os.replace(e["path"], new)
         except OSError:
-            return self.win.state.notify("This board can't be renamed (is it open in another app?)")
+            return self.show_bar("This board can't be renamed (is it open in another app?)")
         self.win.files._forget(e["path"])
         self.win.files._remember(new)
         self.refresh()
@@ -303,9 +346,9 @@ class BoardGallery(QWidget):
         try:
             shutil.copy2(e["path"], target)
         except OSError:
-            return self.win.state.notify("Couldn't copy this board")
+            return self.show_bar("Couldn't copy this board")
         os.utime(target, None)   # newest first in the gallery
-        self.win.state.notify(f"Copied as “{Path(target).stem}”")
+        self.show_bar(f"Copied as “{Path(target).stem}”")
         self.refresh()
 
     def delete(self, e: dict):
@@ -320,7 +363,7 @@ class BoardGallery(QWidget):
             return
         current = self._is_current(e["path"])
         if not QFile.moveToTrash(e["path"]):
-            return self.win.state.notify("This board can't be deleted (is it open in another app?)")
+            return self.show_bar("This board can't be deleted (is it open in another app?)")
         self.win.files._forget(e["path"])
         if current:   # the deleted board was on screen: an empty one takes its place (not saved again)
             self.win.state.replace_board([], None, None)

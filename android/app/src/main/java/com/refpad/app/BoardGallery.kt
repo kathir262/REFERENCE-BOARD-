@@ -40,7 +40,6 @@ class BoardGallery(
 
     private var view: FrameLayout? = null
     private var grid: GridLayout? = null
-    private var subtitle: TextView? = null
     private var token = 0
 
     val isShowing: Boolean get() = view != null
@@ -69,9 +68,13 @@ class BoardGallery(
             isClickable = true // the board underneath gets no touches
             elevation = dp(12).toFloat() // above the bars, below menus (15dp)
         }
+        // A phone (or a narrow window): the buttons go on a row of their own under the title.
+        // On one row with the title they need about 470dp, more than a phone held upright has.
+        val narrow = isNarrow()
+        val side = if (narrow) dp(16) else dp(28)
         val column = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(28), top + dp(20), dp(28), 0)
+            setPadding(side, top + dp(if (narrow) 14 else 20), side, 0)
         }
         // Header: title, what a board is for, and buttons
         val head = LinearLayout(ctx).apply {
@@ -82,62 +85,78 @@ class BoardGallery(
         titles.addView(TextView(ctx).apply {
             text = "Your boards"
             setTextColor(color(R.color.text_primary))
-            textSize = 30f
+            textSize = if (narrow) 26f else 30f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             typeface = Typeface.create("sans-serif-black", Typeface.NORMAL)
         })
-        subtitle = TextView(ctx).apply {
-            text = "One mood board per project, for example one per manga series. Each one saves itself."
-            setTextColor(color(R.color.text_secondary))
-            textSize = 14f
-            setPadding(0, dp(2), 0, 0)
-        }
-        titles.addView(subtitle)
         head.addView(titles, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         // The other modes are one tap away: the gallery is RefPad's home screen.
+        // Wide: pills after the title. Narrow: three equal buttons on a row of their own.
+        val buttons = if (narrow) LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL } else head
+        fun addButton(icon: Int, label: String, action: () -> Unit) {
+            if (narrow) buttons.addView(tileButton(icon, label, first = buttons.childCount == 0, action))
+            else buttons.addView(pillButton(icon, label, primary = false, action))
+        }
         if (Modes.isOn(ctx, DataManager.MODE_PRACTICE)) {
-            head.addView(pillButton(R.drawable.ic_timer, "Practice", primary = false) {
-                if (!DataManager.restored) return@pillButton
+            addButton(R.drawable.ic_timer, "Practice") {
+                if (!DataManager.restored) return@addButton
                 startFresh()
                 hide()
                 DataManager.setMode(DataManager.MODE_PRACTICE)
-            })
+            }
         }
         if (Modes.isOn(ctx, DataManager.MODE_PDF)) {
-            head.addView(pillButton(R.drawable.ic_pdf, "PDF", primary = false) {
-                if (!DataManager.restored) return@pillButton
+            addButton(R.drawable.ic_pdf, "PDF") {
+                if (!DataManager.restored) return@addButton
                 startFresh()
                 hide()
                 DataManager.setMode(DataManager.MODE_PDF)
                 host.pickPdf(Importer.Target.VIEWER)   // a new board of its own: choose the PDF to read
-            })
+            }
         }
-        head.addView(pillButton(R.drawable.ic_folder, "Open file", primary = false) { host.openBoardFile() })
-        // Settings: a labelled button on a tablet, just the gear on a narrow phone screen.
-        if (ctx.resources.configuration.screenWidthDp >= 600) {
-            head.addView(pillButton(R.drawable.ic_settings, "Settings", primary = false) { host.openSettings() })
-        } else {
+        addButton(R.drawable.ic_folder, "Open file") { host.openBoardFile() }
+        // Settings: a labelled button when there's room, just the gear beside the title on a phone.
+        if (narrow) {
             head.addView(iconButton(R.drawable.ic_settings, "Settings") { host.openSettings() })
+        } else {
+            head.addView(pillButton(R.drawable.ic_settings, "Settings", primary = false) { host.openSettings() })
         }
         column.addView(head)
+        if (narrow) column.addView(buttons, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14) })
 
         val g = GridLayout(ctx).apply { useDefaultMargins = false }
         grid = g
         val scroll = ScrollView(ctx).apply {
-            isFillViewport = true
+            isFillViewport = false   // the grid is as tall as its cards (a stretched grid stretches its last row)
             clipToPadding = false
-            setPadding(0, dp(24), 0, bottom + dp(28))
+            setPadding(0, dp(if (narrow) 16 else 24), 0, bottom + dp(28))
             addView(g)
         }
         column.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         v.addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(v, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         view = v
+        // The board you left is saved: say so (after the name box, if RefPad asks for a name, so the keyboard doesn't hide it).
+        if (askName && DataManager.hasContent && !wantName) savedBar(v, DataManager.boardTitle, bottom)
+        // Turning the phone (the app keeps running through it): the header follows the new width.
+        var laidOutW = 0
+        v.addOnLayoutChangeListener { _, l, _, r, _, _, _, _, _ ->
+            val w = r - l
+            if (laidOutW != 0 && w != laidOutW) v.post {
+                if (view === v) { if (isNarrow() != narrow) rebuild() else refresh() }
+            }
+            laidOutW = w
+        }
         DataManager.addListener(listener)
         onShowingChanged?.invoke(true)
         v.post { refresh() }
         if (wantName) {
             askedNameFor = DataManager.boardId
-            host.askText("Name this board", "e.g. One Piece references", "") { text ->
+            host.askText("Name this board", "e.g. One Piece references", "", onClosed = {
+                if (view === v) savedBar(v, DataManager.boardTitle, bottom)
+            }) { text ->
                 if (text.isNotBlank()) {
                     DataManager.nameBoard(BoardFiles.cleanName(text))
                     DataManager.saveNow()
@@ -177,9 +196,17 @@ class BoardGallery(
     private fun fill(g: GridLayout, entries: List<BoardLibrary.Entry>) {
         g.removeAllViews()
         val avail = (g.parent as View).width.takeIf { it > 0 } ?: (root.width - dp(48))
-        val gap = dp(20)
-        val columns = max(2, (avail + gap) / (dp(280) + gap))
-        val cardW = (avail - gap * (columns - 1)) / columns
+        val gap = if (isNarrow()) dp(12) else dp(20)
+        var columns = max(2, (avail + gap) / (dp(280) + gap))
+        var cardW = (avail - gap * (columns - 1)) / columns
+        // A short screen (a phone held sideways): more, smaller cards, so a whole card fits on screen.
+        val visibleH = (g.parent as View).height
+        while (visibleH > 0 && cardHeight(cardW) > visibleH * 0.8f && columns < 6) {
+            val narrower = (avail - gap * columns) / (columns + 1)
+            if (narrower < dp(150)) break
+            columns++
+            cardW = narrower
+        }
         g.columnCount = columns
         val cards = ArrayList<View>()
         cards += newCard(cardW, cardHeight(cardW))
@@ -190,13 +217,12 @@ class BoardGallery(
             val lp = GridLayout.LayoutParams().apply {
                 width = cardW
                 height = ViewGroup.LayoutParams.WRAP_CONTENT
+                setGravity(Gravity.FILL_VERTICAL)   // every card in a row is as tall as the tallest
                 if (i % columns != columns - 1) rightMargin = gap
                 bottomMargin = gap
             }
             g.addView(c, lp)
         }
-        subtitle?.text = if (entries.isEmpty()) "Make a board for each project, for example one per manga series. Each one saves itself."
-        else "${entries.size} board${if (entries.size == 1) "" else "s"} · each saves itself · long-press a board for more"
     }
 
     // ---------------------------------------------------------------- Cards
@@ -215,6 +241,7 @@ class BoardGallery(
     private fun cardHeight(w: Int) = dp(10) + ((w - dp(20)) * 0.66f).toInt() + dp(78)
 
     private fun newCard(w: Int, h: Int): View {
+        val small = w < dp(220)   // a phone: two narrow cards side by side
         val c = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -229,33 +256,34 @@ class BoardGallery(
             text = "+"
             gravity = Gravity.CENTER
             includeFontPadding = false
-            textSize = 40f
+            textSize = if (small) 32f else 40f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(color(R.color.text_on_accent))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(color(R.color.accent))
             }
-        }, LinearLayout.LayoutParams(dp(68), dp(68)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        }, LinearLayout.LayoutParams(dp(if (small) 54 else 68), dp(if (small) 54 else 68)).apply { gravity = Gravity.CENTER_HORIZONTAL })
         c.addView(TextView(ctx).apply {
             text = "New board"
             gravity = Gravity.CENTER
             setTextColor(color(R.color.text_primary))
-            textSize = 18f
+            textSize = if (small) 15f else 18f
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, dp(14), 0, 0)
+            setPadding(0, dp(if (small) 10 else 14), 0, 0)
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.CENTER_HORIZONTAL })
         c.addView(TextView(ctx).apply {
             text = "A mood board for a new series"
             gravity = Gravity.CENTER
             setTextColor(color(R.color.text_secondary))
-            textSize = 13f
-            setPadding(dp(12), dp(4), dp(12), 0)
+            textSize = if (small) 12f else 13f
+            setPadding(dp(if (small) 8 else 12), dp(4), dp(if (small) 8 else 12), 0)
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.CENTER_HORIZONTAL })
         return c
     }
 
     private fun boardCard(e: BoardLibrary.Entry, w: Int): View {
+        val small = w < dp(220)   // a phone: two narrow cards side by side
         val isCurrent = e.id == DataManager.boardId
         val c = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -282,32 +310,47 @@ class BoardGallery(
             }
             clipToOutline = true
         }
-        c.addView(pic, LinearLayout.LayoutParams(picW, picH))
+        // The picture, with the board's ⋮ menu button on its corner (the menu is also on long-press).
+        val picBox = FrameLayout(ctx)
+        picBox.addView(pic, FrameLayout.LayoutParams(picW, picH))
+        picBox.addView(ImageButton(ctx).apply {
+            setImageResource(R.drawable.ic_more)
+            setColorFilter(color(R.color.text_primary))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor((color(R.color.bg_canvas) and 0x00FFFFFF) or (0xD0 shl 24))
+            }
+            contentDescription = "Board options: ${e.title}"
+            tooltipText = "Rename, duplicate, delete…"
+            setOnClickListener { v -> showCardMenu(e, v, fromButton = true) }
+        }, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.TOP or Gravity.END).apply { topMargin = dp(6); marginEnd = dp(6) })
+        c.addView(picBox, LinearLayout.LayoutParams(picW, picH))
         loadThumb(e.id, pic, picW)
         c.addView(TextView(ctx).apply {
             text = e.title
             setTextColor(color(R.color.text_primary))
-            textSize = 17f
+            textSize = if (small) 15f else 17f
             typeface = Typeface.DEFAULT_BOLD
-            maxLines = 1
+            maxLines = if (small) 2 else 1   // a narrow card: the name gets two lines
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(dp(6), dp(12), dp(6), 0)
+            setPadding(dp(if (small) 4 else 6), dp(if (small) 10 else 12), dp(if (small) 4 else 6), 0)
         })
         val parts = ArrayList<String>()
-        parts += if (e.pictures == 1) "1 picture" else "${e.pictures} pictures"
+        if (e.pictures > 0) parts += if (e.pictures == 1) "1 picture" else "${e.pictures} pictures"
         if (e.notes > 0) parts += if (e.notes == 1) "1 note" else "${e.notes} notes"
         if (e.poses > 0) parts += if (e.poses == 1) "1 pose" else "${e.poses} poses"
         if (e.pdfs > 0) parts += if (e.pdfs == 1) "1 PDF" else "${e.pdfs} PDFs"
         val now = System.currentTimeMillis()
         parts += if (now - e.edited < 60_000) "just now"
-        else DateUtils.getRelativeTimeSpanString(e.edited, now, DateUtils.MINUTE_IN_MILLIS).toString()
+        else DateUtils.getRelativeTimeSpanString(e.edited, now, DateUtils.MINUTE_IN_MILLIS,
+            if (small) DateUtils.FORMAT_ABBREV_RELATIVE else 0).toString()
         c.addView(TextView(ctx).apply {
             text = (if (isCurrent) "Open now · " else "") + parts.joinToString(" · ")
             setTextColor(color(if (isCurrent) R.color.accent else R.color.text_secondary))
-            textSize = 13f
-            maxLines = 1
+            textSize = if (small) 12f else 13f
+            maxLines = if (small) 2 else 1
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(dp(6), dp(3), dp(6), 0)
+            setPadding(dp(if (small) 4 else 6), dp(3), dp(if (small) 4 else 6), 0)
         })
         return c
     }
@@ -352,7 +395,75 @@ class BoardGallery(
         setOnClickListener { action() }
     }
 
-    @Suppress("unused")
+    /** A phone's mode button: icon above its label, sharing the row equally with the others. */
+    private fun tileButton(icon: Int, label: String, first: Boolean, action: () -> Unit) = TextView(ctx).apply {
+        text = label
+        textSize = 13f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        gravity = Gravity.CENTER
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        val fg = color(R.color.text_primary)
+        setTextColor(fg)
+        ctx.getDrawable(icon)?.mutate()?.let { dr ->
+            dr.setTint(fg)
+            dr.setBounds(0, 0, dp(22), dp(22))
+            setCompoundDrawables(null, dr, null, null)
+        }
+        compoundDrawablePadding = dp(4)
+        setPadding(dp(6), dp(10), dp(6), dp(10))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(16).toFloat()
+            setColor(color(R.color.surface_raised))
+        }
+        isClickable = true
+        isFocusable = true
+        contentDescription = label
+        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            if (!first) marginStart = dp(8)
+        }
+        setOnClickListener { action() }
+    }
+
+    /** A bar at the bottom for a few seconds: the board you left is saved, nothing to do. */
+    private fun savedBar(screen: FrameLayout, title: String?, bottomInset: Int) {
+        val check = "✓  "
+        val msg = if (title == null) "Saved automatically" else "“$title” saved automatically"
+        val text = android.text.SpannableString(check + msg).apply {
+            setSpan(android.text.style.ForegroundColorSpan(color(R.color.accent)), 0, 1, 0)
+        }
+        val bar = TextView(ctx).apply {
+            this.text = text
+            setTextColor(color(R.color.text_primary))
+            textSize = 14f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(12), dp(20), dp(12))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(24).toFloat()
+                setColor(color(R.color.surface_raised))
+                setStroke(dp(1), color(R.color.stroke))
+            }
+            elevation = dp(8).toFloat()
+            alpha = 0f
+            contentDescription = msg
+        }
+        screen.addView(bar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = bottomInset + dp(24)
+            leftMargin = dp(24)
+            rightMargin = dp(24)
+        })
+        bar.animate().alpha(1f).setDuration(180).start()
+        bar.postDelayed({
+            bar.animate().alpha(0f).setDuration(300).withEndAction { (bar.parent as? ViewGroup)?.removeView(bar) }.start()
+        }, 3000)
+    }
+
+    /** A phone held upright, or a narrow split-screen window. */
+    private fun isNarrow() = ctx.resources.configuration.screenWidthDp < 720
+
     private fun iconButton(icon: Int, description: String, action: () -> Unit) = ImageButton(ctx).apply {
         setImageResource(icon)
         setColorFilter(color(R.color.text_primary))
@@ -393,13 +504,14 @@ class BoardGallery(
         if (DataManager.hasContent || DataManager.boardName.isNotEmpty()) DataManager.replaceBoard(emptyList(), null, "")
     }
 
-    private fun showCardMenu(e: BoardLibrary.Entry, anchor: View) {
+    private fun showCardMenu(e: BoardLibrary.Entry, anchor: View, fromButton: Boolean = false) {
         val loc = IntArray(2)
         anchor.getLocationInWindow(loc)
         val rootLoc = IntArray(2)
         root.getLocationInWindow(rootLoc)
-        val x = (loc[0] - rootLoc[0] + dp(12)).toFloat()
-        val y = (loc[1] - rootLoc[1] + dp(40)).toFloat()
+        // From the ⋮ button: just under it. From a long-press on the card: near its top.
+        val x = (loc[0] - rootLoc[0] + if (fromButton) anchor.width / 2 else dp(12)).toFloat()
+        val y = (loc[1] - rootLoc[1] + if (fromButton) anchor.height else dp(40)).toFloat()
         val rows = ArrayList<MenuCard.Row>()
         rows += Header(e.title)
         rows += Item("Open", R.drawable.ic_image) { open(e.id) }
