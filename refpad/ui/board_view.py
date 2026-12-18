@@ -1097,7 +1097,10 @@ class BoardView(QWidget):
             self._camera_settled()
         if e.button() == Qt.MouseButton.MiddleButton or (e.button() == Qt.MouseButton.LeftButton and
                                                           (self._space or self.board_locked)):
-            self._drag = {"kind": "pan", "last": pos}
+            self._drag = {"kind": "pan", "last": pos, "start": pos}
+            if self.board_locked and not self._space and e.button() == Qt.MouseButton.LeftButton:
+                hit = self.item_at(pos)   # locked board: a click on a note still ticks a box or opens a link
+                self._drag["note"] = hit if hit is not None and hit.is_note and not hit.ink else None
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             return
         if self.draw_tool and e.button() == Qt.MouseButton.LeftButton:
@@ -1276,6 +1279,16 @@ class BoardView(QWidget):
         if d["kind"] == "pan":
             self.unsetCursor()
             self._camera_settled()
+            it, start = d.get("note"), d.get("start")
+            if it is not None and start is not None and (e.position() - start).manhattanLength() <= 4:
+                hit_note = self.note_hit(it, e.position())
+                if hit_note and hit_note[0] == "box" and not it.locked:
+                    it.note = notes.toggle(it.note, hit_note[1])
+                    self.state.edited()
+                elif hit_note and hit_note[0] == "link":
+                    from PySide6.QtCore import QUrl
+                    from PySide6.QtGui import QDesktopServices
+                    QDesktopServices.openUrl(QUrl(hit_note[1]))
         elif d["kind"] == "move":
             hit_note = None if d["moved"] or d.get("item") is None else self.note_hit(d["item"], e.position())
             if hit_note and hit_note[0] == "box" and not d["item"].locked:

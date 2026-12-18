@@ -76,6 +76,8 @@ class RefCanvasView @JvmOverloads constructor(
     /** A tap on a link in a note that was already selected. */
     var onNoteLinkTapped: ((String) -> Unit)? = null
     private var pressedWasSelected = false
+    /** The item under the finger while the board is locked (a tap can still tick a note's box or open a link). */
+    private var lockedTap: RefBoardItem? = null
     /** Crop mode or the colour picker started or ended. */
     var onToolChanged: (() -> Unit)? = null
     /** The colour picker picked a colour (lifted the finger over the board). */
@@ -1015,6 +1017,16 @@ class RefCanvasView @JvmOverloads constructor(
                     pickShown = false
                     invalidate()
                 }
+                val tapped = lockedTap
+                lockedTap = null
+                if (up && drag == Drag.PAN && tapped != null && hypot(e.x - downX, e.y - downY) <= touchSlop) {
+                    // Locked board: a tap on a note still ticks a box or opens a link (nothing moves).
+                    when (val h = tapped.noteHit(toBoardX(e.x), toBoardY(e.y))) {
+                        is RefBoardItem.NoteHit.Box -> if (!tapped.locked) onNoteBoxTapped?.invoke(tapped, h.line)
+                        is RefBoardItem.NoteHit.Link -> onNoteLinkTapped?.invoke(h.url)
+                        null -> {}
+                    }
+                }
                 if (up && drag == Drag.PENDING_ITEM) {   // a tap on a note: a checklist box or a link?
                     selectedItem?.let { item ->
                         when (val h = item.noteHit(toBoardX(e.x), toBoardY(e.y))) {
@@ -1091,6 +1103,7 @@ class RefCanvasView @JvmOverloads constructor(
             return
         }
         if (boardLocked) {
+            lockedTap = hitTest(x, y)?.takeIf { it.isNote }
             drag = Drag.PAN
             return
         }
