@@ -1,7 +1,9 @@
 """Updates RefPad for Windows from GitHub Releases.
 
 1. check(): one HTTPS request to api.github.com lists the releases and finds the newest
-   "RefPad-<version>-windows-x64.zip" that comes with a matching ".sha256" checksum file.
+   "RefPad-<version>-windows-x64.zip" that comes with a matching ".sha256" checksum file. GitHub allows
+   only 60 such requests an hour from one internet address (shared by every device on the same Wi-Fi), so
+   when that fails RefPad asks github.com/.../releases/latest instead, which has no such limit.
 2. download(): downloads the zip from GitHub, checks its size and SHA-256 checksum, and unpacks it
    next to the installed copy (never anywhere else).
 3. install_and_restart(): a small PowerShell script waits for RefPad to close, swaps the folders, and starts
@@ -18,6 +20,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -28,9 +31,13 @@ from refpad import GITHUB_REPO, __version__, paths
 
 API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=20"
 RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases"
+LATEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
+DOWNLOAD_URL = f"https://github.com/{GITHUB_REPO}/releases/download"
+NOTES_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/release-notes"
 ASSET_RE = re.compile(r"^RefPad-(\d+)\.(\d+)\.(\d+)-windows-x64\.zip$", re.IGNORECASE)
 ALLOWED_HOSTS = ("github.com", "api.github.com", "objects.githubusercontent.com",
-                 "release-assets.githubusercontent.com", "github-releases.githubusercontent.com")
+                 "release-assets.githubusercontent.com", "github-releases.githubusercontent.com",
+                 "raw.githubusercontent.com")
 USER_AGENT = f"RefPad-Updater/{__version__}"
 EXE_NAME = "RefPad.exe"
 MAX_ZIP_BYTES = 400 * 1024 * 1024
@@ -98,16 +105,54 @@ def pick_release(releases: list, current: tuple):
     return best
 
 
+def _latest_without_api(current: tuple):
+    """The latest release found without GitHub's API (which allows only 60 checks an hour per address):
+    github.com/.../releases/latest forwards to .../releases/tag/v<version>, and the files are at fixed addresses."""
+    with _open(LATEST_URL) as resp:
+        final = resp.geturl()
+    m = re.search(r"/releases/tag/v?(\d+\.\d+(?:\.\d+)?)/?$", urllib.parse.urlparse(final).path)
+    if not m:
+        raise UpdateError("GitHub didn't say which version is the latest.")
+    v = parse_version(m.group(1))
+    if v <= current:
+        return None
+    text = version_text(v)
+    zip_url = f"{DOWNLOAD_URL}/v{text}/RefPad-{text}-windows-x64.zip"
+    try:
+        with _open(zip_url + ".sha256") as resp:   # never offer an update that can't be verified
+            resp.read(4096)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None   # the latest release has no Windows download
+        raise
+    notes = ""
+    try:
+        with _open(f"{NOTES_URL}/{text}.md", timeout=10) as resp:
+            notes = resp.read(64 * 1024).decode("utf-8", "replace")
+    except Exception:
+        pass   # the notes are nice to have
+    return Release(v, notes, zip_url, 0, zip_url + ".sha256", f"{RELEASES_PAGE}/tag/v{text}")
+
+
 def check():
     """Newest available update, or None when RefPad is up to date. Raises UpdateError when offline."""
+    current = parse_version(__version__)
     try:
         with _open(API_URL) as resp:
             data = json.loads(resp.read(4 * 1024 * 1024).decode("utf-8"))
+        return pick_release(data, current)
     except UpdateError:
         raise
     except Exception as e:
+        api_error = e
+    try:
+        return _latest_without_api(current)
+    except UpdateError:
+        raise
+    except Exception as e:
+        if isinstance(api_error, urllib.error.HTTPError) and api_error.code in (403, 429):
+            raise UpdateError("GitHub is busy with update checks from your network. Try again in an hour.") from e
         raise UpdateError("Couldn't reach GitHub. Check your internet connection.") from e
-    return pick_release(data, parse_version(__version__))
 
 
 # ----------------------------------------------------------------------------- installing

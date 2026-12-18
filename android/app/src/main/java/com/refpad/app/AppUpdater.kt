@@ -33,9 +33,12 @@ object AppUpdater {
     private const val REPO = "kathir262/REFERENCE-BOARD-"
     private const val API = "https://api.github.com/repos/$REPO/releases?per_page=20"
     const val RELEASES_PAGE = "https://github.com/$REPO/releases/latest"
+    private const val DOWNLOADS = "https://github.com/$REPO/releases/download"
+    private const val NOTES = "https://raw.githubusercontent.com/$REPO/main/release-notes"
     private val ALLOWED_HOSTS = listOf(
         "api.github.com", "github.com", "objects.githubusercontent.com",
-        "release-assets.githubusercontent.com", "github-releases.githubusercontent.com"
+        "release-assets.githubusercontent.com", "github-releases.githubusercontent.com",
+        "raw.githubusercontent.com"
     )
     private const val MAX_APK_BYTES = 150L * 1024 * 1024
     private const val PREFS = "refpad"
@@ -145,8 +148,17 @@ object AppUpdater {
             try {
                 rel = newest(String(get(API, 4L * 1024 * 1024), Charsets.UTF_8))
             } catch (e: Exception) {
-                Log.w(TAG, "Update check failed", e)
-                error = "Couldn't check for updates. Check your internet connection."
+                // GitHub's API allows only 60 checks an hour from one internet address (every device on the
+                // same Wi-Fi counts), so ask the plain releases page instead, which has no such limit.
+                Log.w(TAG, "Update check through the API failed", e)
+                try {
+                    rel = latestWithoutApi()
+                } catch (e2: Exception) {
+                    Log.w(TAG, "Update check failed", e2)
+                    error = if (e is HttpStatus && (e.code == 403 || e.code == 429))
+                        "GitHub is busy with update checks from your network. Try again in an hour."
+                    else "Couldn't check for updates. Check your internet connection."
+                }
             }
             main.post {
                 busy = false
@@ -154,6 +166,29 @@ object AppUpdater {
             }
         }
     }
+
+    /** The latest release without the API: .../releases/latest forwards to .../releases/tag/v<version>. */
+    private fun latestWithoutApi(): Release? {
+        val c = open(RELEASES_PAGE)
+        val path = try { c.url.path } finally { c.disconnect() }
+        val m = Regex("""/releases/tag/v?(\d+\.\d+(?:\.\d+)?)/?$""").find(path)
+            ?: throw IllegalStateException("No version in $path")
+        val v = parseVersion(m.groupValues[1]) ?: return null
+        val current = parseVersion(BuildConfig.VERSION_NAME) ?: return null
+        if (compare(v, current) <= 0) return null
+        val text = v.joinToString(".")
+        val apk = "$DOWNLOADS/v$text/RefPad-$text-android.apk"
+        try {
+            get("$apk.sha256", 4096)   // never offer an update that can't be checked
+        } catch (e: HttpStatus) {
+            if (e.code == 404) return null   // the latest release has no Android download
+            throw e
+        }
+        val notes = try { String(get("$NOTES/$text.md", 64L * 1024), Charsets.UTF_8) } catch (e: Exception) { "" }
+        return Release(text, notes, apk, "$apk.sha256", 0L)
+    }
+
+    private class HttpStatus(val code: Int) : Exception("HTTP $code")
 
     /** The newest published release with an Android APK and checksum that is newer than this app. */
     private fun newest(json: String): Release? {
@@ -341,7 +376,10 @@ object AppUpdater {
         c.setRequestProperty("Accept", "application/vnd.github+json")
         val code = c.responseCode
         checkHost(c.url.toString()) // after redirects
-        if (code !in 200..299) throw IllegalStateException("HTTP $code")
+        if (code !in 200..299) {
+            c.disconnect()
+            throw HttpStatus(code)
+        }
         return c
     }
 
